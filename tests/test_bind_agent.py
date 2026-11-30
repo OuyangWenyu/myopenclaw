@@ -12,6 +12,7 @@ import os
 import stat
 import subprocess
 import sys
+from concurrent.futures import ThreadPoolExecutor
 from datetime import date, timedelta
 from pathlib import Path
 
@@ -159,6 +160,66 @@ def test_rescan_of_an_existing_app_needs_no_model_key(tmp_path: Path) -> None:
     again = bind_agent.materialize(tmp_path, _credential(), model_env={})
     assert again.created is False
     assert again.home == first.home
+
+
+def test_managed_tasks_materialize_in_parallel_without_rewriting_shared_compose(tmp_path):
+    bind_agent = _load()
+    root = tmp_path / "agents"
+    root.mkdir()
+    shared = root / "compose.yml"
+    shared.write_text("services: {}\n", encoding="utf-8")
+    job_ids = ("1" * 32, "2" * 32)
+
+    def materialize(job_id):
+        env_file = tmp_path / f"{job_id}.env"
+        model_key = f"model-{job_id}"
+        env_file.write_text(f"DEEPSEEK_API_KEY={model_key}\n", encoding="utf-8")
+        payload = {
+            "client_id": f"cli_{job_id}",
+            "client_secret": f"app-secret-{job_id}",
+            "open_id": f"ou_{job_id}",
+        }
+        return bind_agent.materialize_stdin(root, payload, env_file, creation_id=job_id)
+
+    with ThreadPoolExecutor(max_workers=2) as executor:
+        records = list(executor.map(materialize, job_ids))
+
+    assert shared.read_text(encoding="utf-8") == "services: {}\n"
+    for job_id, other_id, record in zip(job_ids, reversed(job_ids), records, strict=True):
+        assistant_id = job_id[:8]
+        name = f"hermes-bind-{assistant_id}"
+        project = f"hermes-bind-{job_id}"
+        home = root / assistant_id
+        compose = home / "compose.yml"
+        document = yaml.safe_load(compose.read_text(encoding="utf-8"))
+        assert record["agent_id"] == assistant_id
+        assert record["compose_project"] == project
+        assert record["up_command"][3:6] == [str(compose), "-p", project]
+        assert document["name"] == project
+        assert list(document["services"]) == [name]
+        service = document["services"][name]
+        assert service["labels"]["com.myopenclaw.creation-id"] == job_id
+        assert service["env_file"] == [str(home / ".env")]
+        assert service["volumes"][0] == f"{home}:/opt/data"
+        assert "ports" not in service
+        private_env = (home / ".env").read_text(encoding="utf-8")
+        assert f"DEEPSEEK_API_KEY=model-{job_id}" in private_env
+        assert other_id not in private_env
+        with pytest.raises(bind_agent.BindError):
+            materialize(job_id)
+        with pytest.raises(bind_agent.BindError, match="directory already exists"):
+            materialize(assistant_id + "f" * 24)
+
+        rescanned = bind_agent.materialize(
+            root, _credential(client_id=f"cli_{job_id}"), model_env={}
+        )
+        assert not rescanned.created
+        assert bind_agent.launch_record(root, rescanned)["compose_project"] == project
+
+    bind_agent.materialize(root, _credential(), model_env={"DEEPSEEK_API_KEY": "legacy-key"})
+    legacy = yaml.safe_load(shared.read_text(encoding="utf-8"))
+    assert len(legacy["services"]) == 1
+    assert not any(f"hermes-bind-{job_id[:8]}" in legacy["services"] for job_id in job_ids)
 
 
 def test_cli_reports_a_missing_model_key_without_a_traceback(tmp_path: Path) -> None:

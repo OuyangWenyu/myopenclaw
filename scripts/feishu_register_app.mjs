@@ -267,7 +267,7 @@ async function waitForConnection(container, options = {}) {
 /**
  * Stop the one container this bind started.
  *
- * @param {{container_name: string, compose_file: string}} record
+ * @param {{container_name: string, compose_file: string, compose_project?: string}} record
  * @returns {{ok: boolean, text: string}}
  */
 function stopContainer(record) {
@@ -278,7 +278,7 @@ function stopContainer(record) {
       "-f",
       record.compose_file,
       "-p",
-      "hermes-bind",
+      record.compose_project || "hermes-bind",
       "stop",
       record.container_name,
     ],
@@ -293,11 +293,12 @@ function stopContainer(record) {
 /**
  * Ask bind_agent.py to record the failure in bind.json.
  *
- * @param {{agent_id: string, compose_file: string}} record
+ * @param {{agent_id: string, compose_file: string, compose_project?: string}} record
  * @param {string} reason
  * @returns {boolean} Whether bind.json was updated.
  */
 function markFailed(record, reason) {
+  const composeDir = path.dirname(record.compose_file);
   const result = spawnSync(
     "uv",
     [
@@ -308,7 +309,7 @@ function markFailed(record, reason) {
       "scripts/bind_agent.py",
       "--mark-failed",
       "--root",
-      path.dirname(record.compose_file),
+      record.compose_project ? path.dirname(composeDir) : composeDir,
       "--agent-id",
       record.agent_id,
       "--reason",

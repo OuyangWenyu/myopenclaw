@@ -13,6 +13,7 @@ from __future__ import annotations
 import argparse
 import json
 import os
+import re
 import stat
 import sys
 from dataclasses import dataclass
@@ -80,6 +81,7 @@ class BindResult:
     home: Path
     compose_text: str
     created: bool
+    creation_id: str | None = None
 
 
 def load_defaults(path: Path | None = None) -> dict:
@@ -102,6 +104,8 @@ def materialize(
     root: Path,
     credential: Credential,
     model_env: Mapping[str, str] | None = None,
+    *,
+    creation_id: str | None = None,
 ) -> BindResult:
     """Write one agent home, or return the home that already uses this app id.
 
@@ -110,9 +114,10 @@ def materialize(
         credential: App id, secret, and the scanning user's open_id.
         model_env: Source for ``DEEPSEEK_API_KEY`` and ``GLM_API_KEY``.
             Defaults to the process environment.
+        creation_id: Persisted task ID for a dedicated Compose project.
 
     Returns:
-        The home and the compose document for every agent under ``root``.
+        The home and its Compose configuration.
 
     Raises:
         BindError: ``open_id`` is empty, or the primary model key is missing.
@@ -122,14 +127,25 @@ def materialize(
     if not open_id:
         raise BindError("open_id is required; refusing to start a pairing-mode gateway")
 
+    if creation_id is not None and not re.fullmatch(r"[0-9a-f]{32}", creation_id):
+        raise BindError("invalid creation ID")
+
     existing = _find_client(root, credential.client_id)
     if existing is not None:
         home, record = existing
+        if creation_id is not None:
+            raise BindError("Feishu app already belongs to an assistant")
+        existing_creation = record.get("creation_id")
         return BindResult(
             agent_id=record["agent_id"],
             home=home,
-            compose_text=_write_compose(root),
+            compose_text=(
+                (home / "compose.yml").read_text(encoding="utf-8")
+                if existing_creation
+                else _write_compose(root)
+            ),
             created=False,
+            creation_id=existing_creation,
         )
 
     defaults = load_defaults()
@@ -138,10 +154,16 @@ def materialize(
         raise BindError(
             "DEEPSEEK_API_KEY is required to create an agent; set it in the repo .env"
         )
-    agent_id = _new_agent_id(root)
+    agent_id = creation_id[:8] if creation_id else _new_agent_id(root)
     staging = root / f".{agent_id}.tmp"
     home = root / agent_id
-    staging.mkdir(parents=True, exist_ok=False)
+    if home.exists():
+        raise BindError("assistant directory already exists")
+    try:
+        staging.mkdir(mode=0o700 if creation_id else 0o777, parents=True, exist_ok=False)
+    except FileExistsError as error:
+        raise BindError("assistant directory is being prepared") from error
+    compose_text = None
     try:
         _write_profile(staging)
         _write_env(staging, credential, open_id, defaults, model_env)
@@ -154,7 +176,15 @@ def materialize(
             "created_at": datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ"),
             "status": "ready",
         }
+        if creation_id is not None:
+            record["creation_id"] = creation_id
+            compose_text = _compose_document(
+                [(home, record)], defaults, project=f"hermes-bind-{creation_id}"
+            )
+            (staging / "compose.yml").write_text(compose_text, encoding="utf-8")
         _write_json_atomic(staging / "bind.json", record)
+        if home.exists():
+            raise BindError("assistant directory already exists")
         staging.rename(home)
     except Exception:
         if staging.exists():
@@ -164,8 +194,9 @@ def materialize(
     return BindResult(
         agent_id=agent_id,
         home=home,
-        compose_text=_write_compose(root),
+        compose_text=compose_text if compose_text is not None else _write_compose(root),
         created=True,
+        creation_id=creation_id,
     )
 
 
@@ -305,10 +336,17 @@ def _write_compose(root: Path) -> str:
     Returns:
         The compose document text.
     """
-    defaults = load_defaults()
+    agents = [(home, record) for home, record in _ready_agents(root) if "creation_id" not in record]
+    text = _compose_document(agents, load_defaults(), project="hermes-bind")
+    root.mkdir(parents=True, exist_ok=True)
+    (root / "compose.yml").write_text(text, encoding="utf-8")
+    return text
+
+
+def _compose_document(agents, defaults, *, project: str) -> str:
     services: dict = {}
     network = defaults["container"]["network"]
-    for home, record in _ready_agents(root):
+    for home, record in agents:
         service = record["container_name"]
         services[service] = {
             "image": defaults["container"]["image"],
@@ -331,8 +369,10 @@ def _write_compose(root: Path) -> str:
             },
             "networks": [network],
         }
+        if creation_id := record.get("creation_id"):
+            services[service]["labels"] = {"com.myopenclaw.creation-id": creation_id}
     document = {
-        "name": "hermes-bind",
+        "name": project,
         "services": services,
         "networks": {
             network: {
@@ -342,10 +382,7 @@ def _write_compose(root: Path) -> str:
         },
         "volumes": {"email-config-none": None, "email-tokens-none": None},
     }
-    text = yaml.safe_dump(document, sort_keys=False)
-    root.mkdir(parents=True, exist_ok=True)
-    (root / "compose.yml").write_text(text, encoding="utf-8")
-    return text
+    return yaml.safe_dump(document, sort_keys=False)
 
 
 def _remove_tree(path: Path) -> None:
@@ -451,8 +488,10 @@ def launch_record(root: Path, result: BindResult) -> dict[str, object]:
         Container name, compose path, and the exact ``docker compose up`` argv.
     """
     container = f"hermes-bind-{result.agent_id}"
-    compose_file = str(root / "compose.yml")
-    return {
+    creation_id = result.creation_id
+    compose_file = str((result.home if creation_id else root) / "compose.yml")
+    project = f"hermes-bind-{creation_id}" if creation_id else "hermes-bind"
+    record = {
         "agent_id": result.agent_id,
         "container_name": container,
         "compose_file": compose_file,
@@ -463,21 +502,27 @@ def launch_record(root: Path, result: BindResult) -> dict[str, object]:
             "-f",
             compose_file,
             "-p",
-            "hermes-bind",
+            project,
             "up",
             "-d",
             container,
         ],
     }
+    if creation_id:
+        record["compose_project"] = project
+    return record
 
 
-def materialize_stdin(root: Path, payload: dict, env_file: Path) -> dict[str, object]:
+def materialize_stdin(
+    root: Path, payload: dict, env_file: Path, *, creation_id: str | None = None
+) -> dict[str, object]:
     """Turn one credential object into a home and a launch record.
 
     Args:
         root: Agents root, normally ``~/.hermes-agents``.
         payload: ``client_id``, ``client_secret``, ``open_id``, ``tenant_brand``.
         env_file: Dotenv file that supplies the two model keys.
+        creation_id: Persisted task ID for a dedicated Compose project.
 
     Returns:
         The public launch record.
@@ -491,7 +536,7 @@ def materialize_stdin(root: Path, payload: dict, env_file: Path) -> dict[str, ob
         open_id=str(payload.get("open_id", "")),
         tenant_brand=str(payload.get("tenant_brand") or "feishu"),
     )
-    result = materialize(root, credential, model_env=load_model_env(env_file))
+    result = materialize(root, credential, model_env=load_model_env(env_file), creation_id=creation_id)
     record = launch_record(root, result)
     encoded = json.dumps(record)
     if credential.client_secret and credential.client_secret in encoded:
@@ -519,6 +564,7 @@ def main(argv: list[str] | None = None) -> int:
     )
     parser.add_argument("--root", help="Agents root")
     parser.add_argument("--agent-id", help="Agent directory name for --mark-failed")
+    parser.add_argument("--creation-id", help="Task ID for an isolated managed assistant")
     parser.add_argument("--reason", default="", help="Failure reason for --mark-failed")
     parser.add_argument("--env-file", help="Dotenv file with the two model keys")
     args = parser.parse_args(argv)
@@ -536,7 +582,9 @@ def main(argv: list[str] | None = None) -> int:
             if not args.root or not args.env_file:
                 parser.error("--materialize-stdin requires --root and --env-file")
             payload = json.load(sys.stdin)
-            record = materialize_stdin(Path(args.root), payload, Path(args.env_file))
+            record = materialize_stdin(
+                Path(args.root), payload, Path(args.env_file), creation_id=args.creation_id
+            )
             json.dump(record, sys.stdout)
             sys.stdout.write("\n")
             return 0
