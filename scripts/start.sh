@@ -132,7 +132,13 @@ else
     # backup-cron 启动时校验此文件；缺失即拒绝启动。没有它的话，直接用
     # `docker compose up -d backup-cron`（不经本脚本）会让 compose 静默回退到
     # /tmp/myopenclaw-backups —— 备份写进会被系统清理的目录且毫无报错。
-    printf '%s\n' "${BACKUP_ROOT}" > "${BACKUP_ROOT}/.myopenclaw-backup-root"
+    #
+    # 文件名带 -v2：旧名 .myopenclaw-backup-root 在 Google Drive 上可能变成
+    # 幽灵 inode（读 I/O error / 写 Resource deadlock / rm 永久失败），2026-11-30
+    # 实测踩中且原地无法修复，只能换名绕开。旧名仍然「尽力」写一次，好让还没
+    # 更新的旧版 check-cloud-root.sh 也能通过；失败不阻塞（幽灵时必然失败）。
+    printf '%s\n' "${BACKUP_ROOT}" > "${BACKUP_ROOT}/.myopenclaw-backup-root-v2"
+    printf '%s\n' "${BACKUP_ROOT}" > "${BACKUP_ROOT}/.myopenclaw-backup-root" 2>/dev/null || true
 
     # ── 自动推导 GDRIVE_PAPERS_LOCAL_PATH（若 .env 未设置）────
     if [[ -z "${GDRIVE_PAPERS_LOCAL_PATH:-}" ]]; then

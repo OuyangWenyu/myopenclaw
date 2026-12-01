@@ -12,10 +12,13 @@ backup-cron 容器每天凌晨 2:00 对所有持久化数据做快照备份到�
 
 也就是说，**不经 `start.sh` 直接跑 `docker compose up -d backup-cron`，compose 会静默回退到 `/tmp/myopenclaw-backups`** —— 而 macOS 每天清理 `/tmp` 里 3 天以上未访问的文件，备份会被系统删掉且毫无报错。（2026-09-13 实测踩中。）
 
-因此容器启动时由 `docker/backup-cron/check-cloud-root.sh` 校验备份根目录里的标记文件 `.myopenclaw-backup-root`（由 `start.sh` 写入，内容为解析出的宿主机路径）：
+因此容器启动时由 `docker/backup-cron/check-cloud-root.sh` 校验备份根目录里的标记文件 `.myopenclaw-backup-root-v2`（由 `start.sh` 写入，内容为解析出的宿主机路径）。**旧名 `.myopenclaw-backup-root` 仍被接受**（向后兼容还没重跑 `start.sh` 的机器），但新部署一律写 `-v2`。
 
 - **有标记** → 打印 `☁️ 备份根目录已配置: /backup → <宿主机路径>` 后正常启动
 - **无标记** → **拒绝启动并退出**，日志给出修复命令
+- **标记存在但读不出来** → 视为云盘幽灵项（Google Drive 上实测：`stat` 有大小、读取 I/O error、写入 `Resource deadlock`、`rm` 永久失败，原地无法修复），同样拒绝启动并提示修复
+
+> **为什么标记名带 `-v2`**：旧名文件在 Google Drive 上可能变成幽灵 inode（2026-11-30 实测踩中），只能换名绕开。遇到幽灵标记时：重跑 `./scripts/start.sh`（会写 `-v2`），或到云盘网页端删掉幽灵文件后重跑。
 
 标记校验的是「该目录经过配置」，**与是否云盘无关** —— 本地目录（`.cloud.conf` 的 `CLOUD_PROVIDER=custom`）同样合法。
 

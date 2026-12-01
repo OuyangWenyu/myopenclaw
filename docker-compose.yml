@@ -539,6 +539,9 @@ services:
       - ./claude/scripts:/claude-scripts:ro
       - ./scripts:/scripts:ro
       - ./tdai-memory/scripts:/tdai-scripts:ro
+      # 守卫脚本走挂载而不是烤进镜像：改它（比如 2026-11-30 给哨兵文件换名）
+      # 不必重新 build 镜像就能生效，与其他脚本的挂载方式一致。
+      - ./docker/backup-cron/check-cloud-root.sh:/usr/local/bin/check-cloud-root.sh:ro
     environment:
       - BACKUP_CRON=${BACKUP_CRON:-0 2 * * *}
       - BACKUP_KEEP_DAYS=${BACKUP_KEEP_DAYS:-30}

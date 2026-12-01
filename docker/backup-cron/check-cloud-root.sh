@@ -26,10 +26,32 @@
 set -euo pipefail
 
 ROOT="${1:-/backup}"
-SENTINEL="${ROOT}/.myopenclaw-backup-root"
+# 标记文件名带版本（-v2）。旧的 `.myopenclaw-backup-root` 在 Google Drive 上
+# 曾变成「幽灵 inode」：stat 能读到大小、读内容是 I/O error、写入报
+# "Resource deadlock would occur"、rm 永远失败 —— 原地修不好，只能换名绕开
+# （2026-11-30 实测踩中，与 2026-10-04 那个幽灵目录同款症状）。
+# 回退读旧名仅为了兼容还没重跑 start.sh 的机器；新部署一律写 v2。
+SENTINEL="${ROOT}/.myopenclaw-backup-root-v2"
+LEGACY_SENTINEL="${ROOT}/.myopenclaw-backup-root"
+if [[ ! -f "${SENTINEL}" && -f "${LEGACY_SENTINEL}" ]]; then
+  SENTINEL="${LEGACY_SENTINEL}"
+fi
 
 if [[ -f "${SENTINEL}" ]]; then
-  host_path="$(head -1 "${SENTINEL}")"
+  # 幽灵 inode 会在这里失败：给可执行的修复提示，而不是让 head 的原始错误
+  # 混在一堆正常日志里。
+  if ! host_path="$(head -1 "${SENTINEL}" 2>/dev/null)"; then
+    cat >&2 <<EOF
+❌ 标记文件存在但读不出来: ${SENTINEL}
+   这在云盘（Google Drive/OneDrive 等）上意味着该文件成了幽灵项 —— 文件系统
+   里的缓存条目损坏，读内容是 I/O error，删不掉也写不进。
+
+   修复（任选其一）：
+     1. 重跑 ./scripts/start.sh —— 会写入新版标记 ${ROOT}/.myopenclaw-backup-root-v2
+     2. 到云盘网页端删掉这个文件，再重跑 start.sh
+EOF
+    exit 1
+  fi
   echo "☁️  备份根目录已配置: ${ROOT} → ${host_path}"
   exit 0
 fi
