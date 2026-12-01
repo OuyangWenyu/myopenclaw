@@ -15,6 +15,7 @@ import sys
 from concurrent.futures import ThreadPoolExecutor
 from datetime import date, timedelta
 from pathlib import Path
+from threading import Barrier
 
 import pytest
 import yaml
@@ -220,6 +221,87 @@ def test_managed_tasks_materialize_in_parallel_without_rewriting_shared_compose(
     legacy = yaml.safe_load(shared.read_text(encoding="utf-8"))
     assert len(legacy["services"]) == 1
     assert not any(f"hermes-bind-{job_id[:8]}" in legacy["services"] for job_id in job_ids)
+
+
+def test_managed_tasks_cannot_bind_the_same_app_twice(tmp_path):
+    bind_agent = _load()
+    credential = _credential()
+    barrier = Barrier(2)
+
+    def create(job_id):
+        barrier.wait(timeout=5)
+        try:
+            return bind_agent.materialize(
+                tmp_path, credential, {"DEEPSEEK_API_KEY": "test"}, creation_id=job_id,
+            ).created
+        except bind_agent.BindError as error:
+            assert str(error) == "Feishu app already belongs to an assistant"
+            return False
+
+    with ThreadPoolExecutor(max_workers=2) as executor:
+        assert sorted(executor.map(create, ("1" * 32, "2" * 32))) == [False, True]
+    assert len(list(tmp_path.glob("*/bind.json"))) == 1
+
+
+@pytest.mark.parametrize("scenario", ["duplicate", "different-app", "stopped", "wrong-mount", "wrong-record", "timeout"])
+def test_protected_binding_uses_only_its_verified_container(tmp_path, monkeypatch, scenario):
+    bind_agent = _load()
+    credential = _credential()
+    existing = bind_agent.materialize(
+        tmp_path, credential, {"DEEPSEEK_API_KEY": "test"}, creation_id="1" * 32,
+    )
+    binding_path = existing.home / "bind.json"
+    original_read = Path.read_text
+    record = json.loads(original_read(binding_path, encoding="utf-8"))
+    name = record["container_name"]
+    if scenario == "wrong-record":
+        record["agent_id"] = "22222222"
+    container_id = "a" * 64
+    calls = []
+
+    def simulated_read(path, *args, **kwargs):
+        if path == binding_path:
+            raise PermissionError()
+        return original_read(path, *args, **kwargs)
+
+    def simulated_docker(args, **kwargs):
+        calls.append(args)
+        assert args[0] == "docker"
+        if args[1:3] == ["container", "inspect"]:
+            assert args[-1] == name
+            source = existing.home.resolve()
+            if scenario == "wrong-mount":
+                source = tmp_path
+            mounts = [{"Type": "bind", "Source": str(source), "Destination": "/opt/data"}]
+            running = "false" if scenario == "stopped" else "true"
+            output = "\n".join([container_id, f"/{name}", running, json.dumps(mounts)])
+        else:
+            assert args[1:7] == ["exec", "--user", "0", "--workdir", "/", container_id]
+            assert "/opt/data/bind.json" in args[-1]
+            if scenario == "timeout":
+                raise subprocess.TimeoutExpired(args, kwargs["timeout"])
+            output = json.dumps(record)
+        return subprocess.CompletedProcess(args, 0, output, "")
+
+    monkeypatch.setattr(Path, "read_text", simulated_read)
+    monkeypatch.setattr(bind_agent.subprocess, "run", simulated_docker)
+    if scenario == "different-app":
+        result = bind_agent.materialize(
+            tmp_path, _credential(client_id="cli_other"),
+            {"DEEPSEEK_API_KEY": "test"}, creation_id="2" * 32,
+        )
+        assert result.created
+    elif scenario == "duplicate":
+        with pytest.raises(bind_agent.BindError, match="Feishu app already belongs"):
+            bind_agent.materialize(tmp_path, credential, creation_id="2" * 32)
+    else:
+        with pytest.raises(bind_agent.BindError, match="could not verify"):
+            bind_agent.materialize(
+                tmp_path, _credential(client_id="cli_other"),
+                {"DEEPSEEK_API_KEY": "test"}, creation_id="2" * 32,
+            )
+    assert len(calls) == (1 if scenario in {"stopped", "wrong-mount"} else 2)
+    assert (tmp_path / "22222222").exists() == (scenario == "different-app")
 
 
 def test_cli_reports_a_missing_model_key_without_a_traceback(tmp_path: Path) -> None:

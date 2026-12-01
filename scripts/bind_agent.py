@@ -15,7 +15,9 @@ import json
 import os
 import re
 import stat
+import subprocess
 import sys
+from contextlib import contextmanager
 from dataclasses import dataclass
 from datetime import datetime, timezone
 from pathlib import Path
@@ -130,6 +132,33 @@ def materialize(
     if creation_id is not None and not re.fullmatch(r"[0-9a-f]{32}", creation_id):
         raise BindError("invalid creation ID")
 
+    with _binding_lock(root):
+        return _materialize_binding(root, credential, model_env, open_id, creation_id)
+
+
+@contextmanager
+def _binding_lock(root: Path):
+    """Keep the duplicate check and atomic publication in one critical section."""
+    root.mkdir(parents=True, exist_ok=True)
+    with (root / ".binding.lock").open("a+b") as lock:
+        if os.name == "nt":
+            import msvcrt
+
+            msvcrt.locking(lock.fileno(), msvcrt.LK_LOCK, 1)
+        else:
+            import fcntl
+
+            fcntl.flock(lock.fileno(), fcntl.LOCK_EX)
+        yield
+
+
+def _materialize_binding(
+    root: Path,
+    credential: Credential,
+    model_env: Mapping[str, str] | None,
+    open_id: str,
+    creation_id: str | None,
+) -> BindResult:
     existing = _find_client(root, credential.client_id)
     if existing is not None:
         home, record = existing
@@ -319,12 +348,81 @@ def _ready_agents(root: Path) -> list[tuple[Path, dict]]:
     for child in sorted(path for path in root.iterdir() if path.is_dir()):
         if child.name.startswith("."):
             continue
-        bind_path = child / "bind.json"
-        if not bind_path.is_file():
+        try:
+            record = json.loads((child / "bind.json").read_text(encoding="utf-8"))
+        except FileNotFoundError:
             continue
-        record = json.loads(bind_path.read_text(encoding="utf-8"))
+        except PermissionError:
+            record = _read_container_binding(child)
         found.append((child, record))
     return found
+
+
+_CONTAINER_BINDING_READER = """\
+import json
+import os
+import stat
+
+with os.fdopen(os.open("/opt/data/bind.json", os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK),
+               encoding="utf-8") as file:
+    info = os.fstat(file.fileno())
+    if not stat.S_ISREG(info.st_mode) or info.st_size > 16384:
+        raise ValueError("invalid binding record")
+    record = json.loads(file.read(16385))
+fields = ("agent_id", "container_name", "client_id", "creation_id")
+print(json.dumps({key: record[key] for key in fields if key in record}))
+"""
+
+
+def _docker_binding_output(args: list[str]) -> str:
+    return subprocess.run(
+        ["docker", *args], check=True, capture_output=True, encoding="utf-8", timeout=4,
+    ).stdout
+
+
+def _read_container_binding(home: Path) -> dict:
+    """Read a protected binding only from the running container for this home."""
+    message = "could not verify an existing assistant binding"
+    if not re.fullmatch(r"[0-9a-f]{8}", home.name) or home.is_symlink():
+        raise BindError(message)
+    name = f"hermes-bind-{home.name}"
+    try:
+        expected_source = str(home.resolve(strict=True))
+        container_id, actual_name, running, mounts = _docker_binding_output(
+            [
+                "container", "inspect", "--format",
+                "{{.Id}}\n{{.Name}}\n{{.State.Running}}\n{{json .Mounts}}",
+                name,
+            ],
+        ).splitlines()
+        if not (
+            re.fullmatch(r"[0-9a-f]{64}", container_id)
+            and actual_name == f"/{name}"
+            and running == "true"
+            and any(
+                mount["Type"] == "bind"
+                and mount["Source"] == expected_source
+                and mount["Destination"] == "/opt/data"
+                for mount in json.loads(mounts)
+            )
+        ):
+            raise BindError(message)
+        record = json.loads(_docker_binding_output(
+            [
+                "exec", "--user", "0", "--workdir", "/", container_id,
+                "python", "-I", "-B", "-S", "-c", _CONTAINER_BINDING_READER,
+            ],
+        ))
+        if (
+            record["agent_id"] == home.name
+            and record["container_name"] == name
+            and isinstance(record["client_id"], str)
+            and record["client_id"]
+        ):
+            return record
+    except (OSError, subprocess.SubprocessError, ValueError, KeyError, TypeError):
+        pass
+    raise BindError(message)
 
 
 def _write_compose(root: Path) -> str:
