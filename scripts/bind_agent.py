@@ -30,6 +30,14 @@ REPO_ROOT = Path(__file__).resolve().parent.parent
 DEFAULTS_PATH = REPO_ROOT / "agents" / "hermes-bind" / "defaults.yaml"
 
 PROFILE_CONFIG = """\
+# v0.23 起「一个 profile 一个网关」是 opt-in：不加 gateway.standalone，
+# `gateway run --profile owner` 会与 root 槽抢同一个飞书 app_id，抢不到就退出（#96）。
+# 扫码助手是独立数据目录、独立飞书应用，必须 standalone。
+gateway:
+  standalone: true
+# v0.23 的当前配置版本。缺这一行时 Hermes 把配置判成旧格式并拒绝迁移，同样退出。
+# 升级 base 镜像时要跟着调（`hermes config get _config_version`）。
+_config_version: 52
 model:
   default: deepseek-flash
   provider: deepseek
@@ -42,8 +50,15 @@ fallback_model:
 agent:
   reasoning_overrides:
     glm-5.3-flash: low
+platforms:
+  api_server:
+    # 容器里 root 网关已经占了 8642；owner 再绑会冲突（api_server 对聊天无用）。
+    enabled: false
 memory:
   memory_enabled: true
+  # v0.23 只有 builtin 这个内置实现；写 local 会报
+  # "not installed and not in the plugin catalog"（#96）。
+  # builtin = 记忆只落在本 profile 的数据目录，不进 TDAI 共享记忆。
   provider: builtin
 """
 
@@ -331,8 +346,23 @@ def _write_env(
             raise BindError(f"{key} contains a newline")
         lines.append(f"{key}={value}")
     env_path = home / ".env"
-    env_path.write_text("\n".join(lines) + "\n", encoding="utf-8")
+    # 飞书凭据写进 **profile 目录**，不写容器级 .env。
+    # 容器级 env 对所有 profile 可见，root/default 网关会拿它去连同一个飞书应用，
+    # 把 owner 的独立网关挤掉（feishu_app_lock，见 #96）。挪进 profiles/owner/.env
+    # 之后，Hermes 只给 owner 加载这些变量，root 网关没有凭据也就不会去连。
+    platform_lines = [
+        line for line in lines if line.split("=", 1)[0].startswith(("FEISHU_",))
+    ]
+    shared_lines = [line for line in lines if line not in platform_lines]
+
+    env_path.write_text("\n".join(shared_lines) + "\n", encoding="utf-8")
     env_path.chmod(stat.S_IRUSR | stat.S_IWUSR)
+
+    if platform_lines:
+        profile_env = home / "profiles" / "owner" / ".env"
+        profile_env.parent.mkdir(parents=True, exist_ok=True)
+        profile_env.write_text("\n".join(platform_lines) + "\n", encoding="utf-8")
+        profile_env.chmod(stat.S_IRUSR | stat.S_IWUSR)
 
 
 def _find_client(root: Path, client_id: str) -> tuple[Path, dict] | None:

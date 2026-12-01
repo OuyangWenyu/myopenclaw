@@ -63,7 +63,7 @@ node scripts/feishu_register_app.mjs
 | 有 | 没有 |
 |---|---|
 | 自己的目录，挂到容器 `/opt/data` | `~/.hermes`、`~/.myagentdata` |
-| 内置记忆 `MEMORY.md` / `USER.md`（每个助手一份，互不可见） | `memory_tencentdb`：五个 agent 共用的 TDAI 长期记忆（L0→L3） |
+| 内置记忆 `MEMORY.md` / `USER.md`（`provider: builtin`，每个助手一份，互不可见） | `memory_tencentdb`：五个 agent 共用的 TDAI 长期记忆（L0→L3） |
 | 扫码人是唯一白名单；群里要 @ 才回答 | 空白名单（那是配对模式，谁都能说话） |
 | 模型 `deepseek-flash`，兜底 `zai/glm-5.3-flash` | 邮箱、GitHub、GitCode、飞书 CLI |
 | 2G 内存、1 个 CPU，加入 `myopenclaw-net` | 看板派发、论文、事务库，以及个人栈里那些团队能力客户端 |
@@ -73,9 +73,17 @@ node scripts/feishu_register_app.mjs
 
 两把模型钥匙只从仓库根 `.env` 读取：`DEEPSEEK_API_KEY`、`GLM_API_KEY`。
 
-## 两个网关
+## 两个 profile 与网关
 
-镜像可能先启动 default 网关，扫码容器里通常还会注册 owner 网关。同一个飞书应用只能占用一条长连接，因此创建时会在两个网关配置位置写入相同的 DeepSeek 模型配置，避免 default 网关沿用镜像自带的模型名。
+扫码助手的数据目录里有两个 profile：**根 profile**（`config.yaml`）和 **owner**（`profiles/owner/`）。容器只给 owner 起独立网关：
+
+- `profiles/owner/config.yaml` 里写 `gateway.standalone: true` —— v0.23 要求 per-profile 网关显式 opt-in，否则 `gateway run --profile owner` 会和 root 槽抢同一个飞书 app_id，抢不到就以 `feishu_app_lock` 退出；配置还必须有 `_config_version`，缺了会以 exit 78 退出（见 #96）。
+- 飞书凭据（`FEISHU_APP_ID` / `FEISHU_APP_SECRET` / `FEISHU_ALLOWED_USERS` 等）写在 **`profiles/owner/.env`**，不写容器级 `.env` —— 容器级 env 对根 profile 的网关同样可见，它会拿同一个 app_id 去连，把 owner 挤掉。挪到 profile 级之后，根网关没有凭据，也就不会去连。
+- `platforms.api_server` 关掉：容器里根网关已经占了 8642，owner 再绑会冲突。
+
+所以占住飞书长连接的是 owner，同一个应用只能有一条长连接。
+
+容器里的隔离清扫（entrypoint）沿用主栈的四槽逻辑，而 v0.23 把网关槽放在 `/run/hermes-service`、旧代码探测 `/run/service`，所以日志里会出现「等满 900s 只见到 0 个 gateway 服务目录 —— 隔离可能扫漏」。这不影响聊天（凭据只在 owner 手里），但多余的网关进程不会被收掉；修这一条要重建镜像（`be3f7a7` 在 `fix/hermes-bind-96` 分支上）。
 
 ## 停和删
 
