@@ -72,6 +72,10 @@ nav:
       - Linux 服务器部署: linux-server-setup.md
   - 团队能力（服务器侧）:
       - 部署到服务器时要看什么: server-deploy.md
+      - MCP 凭据统一管理方案（待实施）: mcp-credential-management-plan.md
+      - 网页注册与服务自动开通（待实施）: user-registration-service-provisioning-plan.md
+      - 助手创建与服务选择（待实施）: assistant-service-selection-plan.md
+      - 用户系统与 myopenclaw 分工（待实施）: user-system-repository-boundaries.md
       - member-check 自检: member-check.md
       - 服务器监控 MCP: server-monitoring-mcp.md
       - zhixun 知汛助手: zhixun-feishu-bot.md
