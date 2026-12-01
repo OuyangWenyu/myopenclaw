@@ -34,8 +34,9 @@ from typing import Any, Awaitable, Callable, Iterable, TypeVar
 # 固定 +8：容器没有 tzdata 也能算北京日期；Asia/Shanghai 无夏令时。
 CST = timezone(timedelta(hours=8))
 
-# 与 dailyinfo Discord 推送节奏一致：早报 → papers → arxiv。
-CATEGORY_ORDER = ("ai_news", "code", "resource", "papers", "arxiv")
+# 前五类与 dailyinfo Discord 推送节奏一致：早报 → papers → arxiv。
+# funding（申报与截止）没有 Discord 出口，只有 canonical 简报，放最后。
+CATEGORY_ORDER = ("ai_news", "code", "resource", "papers", "arxiv", "funding")
 
 LIST_LIMIT = 100
 BODY_PAGE_LIMIT = 20000  # get_briefing 服务端上限
