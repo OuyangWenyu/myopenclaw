@@ -63,11 +63,13 @@ node scripts/feishu_register_app.mjs
 | 有 | 没有 |
 |---|---|
 | 自己的目录，挂到容器 `/opt/data` | `~/.hermes`、`~/.myagentdata` |
-| `memory.provider: local` | 共享长期记忆 |
+| 内置记忆 `MEMORY.md` / `USER.md`（每个助手一份，互不可见） | `memory_tencentdb`：五个 agent 共用的 TDAI 长期记忆（L0→L3） |
 | 扫码人是唯一白名单；群里要 @ 才回答 | 空白名单（那是配对模式，谁都能说话） |
 | 模型 `deepseek-flash`，兜底 `zai/glm-5.3-flash` | 邮箱、GitHub、GitCode、飞书 CLI |
 | 2G 内存、1 个 CPU，加入 `myopenclaw-net` | 看板派发、论文、事务库，以及个人栈里那些团队能力客户端 |
 | 卡片和公式开关与现有 Hermes 相同 | 宿主端口 |
+
+`hermes memory status` 会把内置值 `builtin` 当成"未安装的插件"再提示一次安装 —— 那是 CLI 只认插件的措辞问题，内置记忆照常工作，忽略即可。
 
 两把模型钥匙只从仓库根 `.env` 读取：`DEEPSEEK_API_KEY`、`GLM_API_KEY`。
 

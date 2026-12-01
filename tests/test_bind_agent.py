@@ -90,8 +90,8 @@ def _credential(**overrides: str):
     return bind_agent.Credential(**values)
 
 
-def test_materialize_writes_local_memory_and_hides_the_secret(tmp_path: Path) -> None:
-    """The agent home keeps local memory, and the secret stays out of bind.json."""
+def test_materialize_writes_builtin_memory_and_hides_the_secret(tmp_path: Path) -> None:
+    """The agent home keeps built-in memory, and the secret stays out of bind.json."""
     bind_agent = _load()
     result = bind_agent.materialize(
         tmp_path,
@@ -102,7 +102,7 @@ def test_materialize_writes_local_memory_and_hides_the_secret(tmp_path: Path) ->
     config = yaml.safe_load(
         (result.home / "profiles" / "owner" / "config.yaml").read_text(encoding="utf-8")
     )
-    assert config["memory"]["provider"] == "local"
+    assert config["memory"]["provider"] == "builtin"
     assert config["memory"]["memory_enabled"] is True
     assert config["model"]["default"] == "deepseek-flash"
 
@@ -573,7 +573,7 @@ def test_apply_credential_plans_compose_up_without_starting_it(tmp_path: Path) -
     config = yaml.safe_load(
         (home / "profiles" / "owner" / "config.yaml").read_text(encoding="utf-8")
     )
-    assert config["memory"]["provider"] == "local"
+    assert config["memory"]["provider"] == "builtin"
     env_path = home / ".env"
     assert stat.S_IMODE(env_path.stat().st_mode) == 0o600
     env_text = env_path.read_text(encoding="utf-8")

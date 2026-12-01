@@ -44,7 +44,7 @@ agent:
     glm-5.3-flash: low
 memory:
   memory_enabled: true
-  provider: local
+  provider: builtin
 """
 
 
