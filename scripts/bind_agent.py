@@ -21,6 +21,7 @@ from contextlib import contextmanager
 from dataclasses import dataclass
 from datetime import datetime, timezone
 from pathlib import Path
+from tempfile import NamedTemporaryFile
 from typing import Mapping
 
 import yaml
@@ -184,7 +185,7 @@ def _materialize_binding(
             "DEEPSEEK_API_KEY is required to create an agent; set it in the repo .env"
         )
     agent_id = creation_id[:8] if creation_id else _new_agent_id(root)
-    staging = root / f".{agent_id}.tmp"
+    staging = root / f".{creation_id or agent_id}.tmp"
     home = root / agent_id
     if home.exists():
         raise BindError("assistant directory already exists")
@@ -301,6 +302,8 @@ def _write_profile(home: Path) -> None:
     config.parent.mkdir(parents=True)
     config.write_text(PROFILE_CONFIG, encoding="utf-8")
     _install_voice_capability(config)
+    # The image can bootstrap its default gateway before the owner gateway.
+    (home / "config.yaml").write_bytes(config.read_bytes())
 
 
 def _write_env(
@@ -425,6 +428,41 @@ def _read_container_binding(home: Path) -> dict:
     raise BindError(message)
 
 
+@contextmanager
+def shared_compose_lock(root: Path):
+    """Serialize changes to the Compose file used by assistants created in legacy mode."""
+    root.mkdir(parents=True, exist_ok=True)
+    with (root / ".compose.lock").open("a+b") as handle:
+        handle.seek(0)
+        if os.name == "nt":
+            import msvcrt
+
+            msvcrt.locking(handle.fileno(), msvcrt.LK_LOCK, 1)
+            try:
+                yield
+            finally:
+                msvcrt.locking(handle.fileno(), msvcrt.LK_UNLCK, 1)
+        else:
+            import fcntl
+
+            fcntl.flock(handle.fileno(), fcntl.LOCK_EX)
+            try:
+                yield
+            finally:
+                fcntl.flock(handle.fileno(), fcntl.LOCK_UN)
+
+
+def write_shared_compose(root: Path, text: str):
+    output = NamedTemporaryFile(dir=root, encoding="utf-8", mode="w", delete=False)
+    temporary = Path(output.name)
+    try:
+        with output:
+            output.write(text)
+        temporary.replace(root / "compose.yml")
+    finally:
+        temporary.unlink(missing_ok=True)
+
+
 def _write_compose(root: Path) -> str:
     """Rewrite ``compose.yml`` from the homes currently on disk.
 
@@ -434,11 +472,11 @@ def _write_compose(root: Path) -> str:
     Returns:
         The compose document text.
     """
-    agents = [(home, record) for home, record in _ready_agents(root) if "creation_id" not in record]
-    text = _compose_document(agents, load_defaults(), project="hermes-bind")
-    root.mkdir(parents=True, exist_ok=True)
-    (root / "compose.yml").write_text(text, encoding="utf-8")
-    return text
+    with shared_compose_lock(root):
+        agents = [(home, record) for home, record in _ready_agents(root) if "creation_id" not in record]
+        text = _compose_document(agents, load_defaults(), project="hermes-bind")
+        write_shared_compose(root, text)
+        return text
 
 
 def _compose_document(agents, defaults, *, project: str) -> str:
@@ -469,6 +507,10 @@ def _compose_document(agents, defaults, *, project: str) -> str:
         }
         if creation_id := record.get("creation_id"):
             services[service]["labels"] = {"com.myopenclaw.creation-id": creation_id}
+            services[service]["logging"] = {
+                "driver": "local",
+                "options": {"max-size": "10m", "max-file": "3"},
+            }
     document = {
         "name": project,
         "services": services,
@@ -603,6 +645,7 @@ def launch_record(root: Path, result: BindResult) -> dict[str, object]:
             project,
             "up",
             "-d",
+            *(["--pull", "never", "--no-build"] if creation_id else []),
             container,
         ],
     }

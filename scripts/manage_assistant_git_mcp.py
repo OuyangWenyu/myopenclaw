@@ -1,0 +1,359 @@
+#!/usr/bin/env python3
+"""Manage the user console's MCP entries in a bound Hermes owner profile."""
+
+import http.client
+import io
+import json
+import os
+import re
+import ssl
+import subprocess
+import sys
+import tempfile
+import time
+from dataclasses import dataclass
+from pathlib import Path
+
+MARKER = "agent-user-system"
+HOST = "jupyterhub.waterism.com"
+PRIVATE_HOST = "10.48.0.81"
+OWNER = Path("/opt/data/profiles/owner")
+
+
+@dataclass(frozen=True)
+class Service:
+    server: str
+    key_name: str
+    port: int
+    probe_tool: str
+    result_field: str = ""
+    result_type: type = dict
+
+
+SERVICES = {
+    "git-info": Service("agent-user-git-info", "AGENT_USER_GIT_MCP_KEY", 8767, "query_authors"),
+    "yuque": Service("agent-user-yuque", "AGENT_USER_YUQUE_MCP_KEY", 18001, "list_repos"),
+    "server-monitoring": Service(
+        "agent-user-server-monitoring", "AGENT_USER_SERVER_MONITORING_MCP_KEY",
+        8765, "list_servers", "servers", list,
+    ),
+    "zhixun": Service(
+        "agent-user-zhixun", "AGENT_USER_ZHIXUN_MCP_KEY",
+        18202, "list_available_stations", "stations",
+    ),
+    "dailyinfo": Service(
+        "agent-user-dailyinfo", "AGENT_USER_DAILYINFO_MCP_KEY",
+        8768, "dailyinfo_list_briefings", "briefings", list,
+    ),
+}
+
+
+def profile_paths():
+    config, env = OWNER / "config.yaml", OWNER / ".env"
+    if OWNER.resolve() != OWNER or config.is_symlink() or not config.is_file():
+        raise ValueError("invalid_owner_profile")
+    if not env.exists() and not env.is_symlink():
+        try:
+            descriptor = os.open(env, os.O_CREAT | os.O_EXCL | os.O_WRONLY, 0o600)
+        except FileExistsError:
+            pass
+        else:
+            try:
+                owner = config.stat()
+                os.fchown(descriptor, owner.st_uid, owner.st_gid)
+            finally:
+                os.close(descriptor)
+    if env.is_symlink() or not env.is_file():
+        raise ValueError("invalid_owner_profile")
+    return config, env
+
+
+def atomic_write(path, text):
+    original = path.stat()
+    with tempfile.NamedTemporaryFile(
+        dir=path.parent, encoding="utf-8", mode="w", delete=False
+    ) as temp:
+        pending = Path(temp.name)
+        try:
+            temp.write(text)
+            temp.flush()
+            os.fsync(temp.fileno())
+            os.chown(pending, original.st_uid, original.st_gid)
+            os.chmod(pending, 0o600 if path.name == ".env" else original.st_mode & 0o777)
+            os.replace(pending, path)
+        finally:
+            pending.unlink(missing_ok=True)
+
+
+def config_and_env(config_text, env_text, mode, key, service, ca_file=None, *, private=False):
+    private = private or service == SERVICES["dailyinfo"]
+    from dotenv import dotenv_values
+    from ensure_hermes_mcp import McpTarget, ensure
+
+    class AssistantTarget(McpTarget):
+        @property
+        def block_lines(self):
+            return [
+                f"  {service.server}:",
+                f"    url: {'http' if private else 'https'}://{PRIVATE_HOST if private else HOST}:{service.port}/mcp",
+                *([f"    ssl_verify: {json.dumps(str(ca_file))}"] if ca_file else []),
+                "    headers:",
+                "      Authorization: Bearer ${" + service.key_name + "}",
+                "    tools:",
+                "      resources: false",
+                "      prompts: false",
+                "    connect_timeout: 8",
+                "    timeout: 20",
+                "    enabled: true",
+                f"    managed_by: {MARKER}",
+            ]
+
+    enabled = mode == "enable"
+    key_name = service.key_name
+    target = AssistantTarget(service.server, MARKER, "", key_name, "Assistant MCP")
+    updated_config, status = ensure(config_text, target, enabled=enabled)
+    if not status.startswith(("written:", "unchanged:", "removed:")):
+        raise ValueError("git_mcp_config_conflict")
+    pattern = rf"(?m)^[ \t]*(?:export[ \t]+)?{key_name}[ \t]*=.*(?:\n|$)"
+    updated_env = re.sub(pattern, "", env_text)
+    before = dotenv_values(stream=io.StringIO(env_text), interpolate=False)
+    after = dotenv_values(stream=io.StringIO(updated_env), interpolate=False)
+    before.pop(key_name, None)
+    if before != after:
+        raise ValueError("git_mcp_environment_conflict")
+    if enabled:
+        if not re.fullmatch(r"[!-~]{32,512}", key):
+            raise ValueError("invalid_git_mcp_key")
+        if updated_env and not updated_env.endswith("\n"):
+            updated_env += "\n"
+        updated_env += f"{key_name}={json.dumps(key)}\n"
+    resolved = dotenv_values(stream=io.StringIO(updated_env))
+    if resolved.get(key_name) != (key if enabled else None):
+        raise ValueError("git_mcp_key_roundtrip_failed")
+    if not enabled and key_name in resolved:
+        raise ValueError("git_mcp_key_removal_failed")
+    return updated_config, updated_env
+
+
+def probe_tools(service):
+    import logging
+
+    from dotenv import load_dotenv
+
+    logging.disable(logging.CRITICAL)
+    os.environ["HERMES_HOME"] = str(OWNER)
+    load_dotenv(OWNER / ".env", override=True)
+    sys.path.insert(0, "/opt/hermes")
+    from tools.mcp_tool_discovery import discover_mcp_tools
+    from tools.mcp_tool_handlers import _make_tool_handler
+    from tools.mcp_tool_lifecycle import shutdown_mcp_servers
+
+    try:
+        names = discover_mcp_tools([service.server])
+        if not any(name.endswith("_" + service.probe_tool) for name in names):
+            raise ValueError("unexpected_mcp_tools")
+        arguments = {
+            "query_authors": {"since": "2026-10-01T00:00:00Z", "until": "2026-10-02T00:00:00Z"},
+            "list_available_stations": {"size": 1},
+            "dailyinfo_list_briefings": {"limit": 1},
+        }.get(service.probe_tool, {})
+        result = _make_tool_handler(service.server, service.probe_tool, 15)(arguments)
+        payload = json.loads(result) if isinstance(result, str) else result
+        if not payload or (
+            isinstance(payload, dict) and (payload.get("error") or payload.get("isError"))
+        ):
+            raise ValueError("mcp_call_failed")
+        if service.probe_tool == "list_repos" or service.result_field:
+            data = payload.get("structuredContent") or payload.get("result", payload)
+            if isinstance(data, str):
+                data = json.loads(data)
+            if not isinstance(data, dict) or data.get("error"):
+                raise ValueError("invalid_mcp_business_result")
+            if service.result_field:
+                if not isinstance(data.get(service.result_field), service.result_type):
+                    raise ValueError("unexpected_mcp_business_result")
+            elif data.get("status") != "complete":
+                raise ValueError("yuque_mcp_call_failed")
+    finally:
+        shutdown_mcp_servers()
+
+
+def change_profile(mode, source, service_id, *, private=False):
+    private = private or service_id == "dailyinfo"
+    config, env = profile_paths()
+    key = sys.stdin.read(513) if mode == "enable" else ""
+    old_config, old_env = config.read_text(encoding="utf-8"), env.read_text(encoding="utf-8")
+    service = SERVICES[service_id]
+    ca_file = None
+    if service_id == "dailyinfo" and mode == "enable" and not private:
+        candidate = OWNER / "agent-user-dailyinfo-ca.pem"
+        if candidate.is_symlink():
+            raise ValueError("invalid_dailyinfo_ca_path")
+        if candidate.is_file():
+            ca_file = candidate
+    updated_config, updated_env = config_and_env(
+        old_config, old_env, mode, key, service, ca_file, private=private,
+    )
+    if mode == "enable":
+        # Check the fixed endpoint without sending a credential.
+        if private:
+            connection = http.client.HTTPConnection(PRIVATE_HOST, service.port, timeout=5)
+        else:
+            context = ssl.create_default_context(cafile=str(ca_file)) if ca_file else None
+            connection = http.client.HTTPSConnection(HOST, service.port, timeout=5, context=context)
+        try:
+            connection.request(
+                "POST", "/mcp",
+                body='{"jsonrpc":"2.0","id":1,"method":"tools/list"}',
+                headers={
+                    "Content-Type": "application/json",
+                    "Accept": "application/json, text/event-stream",
+                },
+            )
+            if connection.getresponse().status != 401:
+                raise ValueError("unexpected_git_mcp_route")
+        finally:
+            connection.close()
+
+    changes = [(config, old_config, updated_config), (env, old_env, updated_env)]
+    if mode == "enable":
+        changes.reverse()
+    written = []
+    try:
+        for path, previous, updated in changes:
+            if previous != updated:
+                atomic_write(path, updated)
+                written.append((path, previous))
+        if mode == "enable":
+            subprocess.run(
+                [sys.executable, "-c", source, "probe", service_id],
+                stdin=subprocess.DEVNULL,
+                stdout=subprocess.DEVNULL,
+                stderr=subprocess.DEVNULL,
+                timeout=45,
+                check=True,
+            )
+    except BaseException:
+        for path, previous in reversed(written):
+            atomic_write(path, previous)
+        raise
+
+
+def owner_ready(started_at):
+    from datetime import datetime
+
+    state_path = OWNER / "gateway_state.json"
+    started = datetime.fromisoformat(started_at.replace("Z", "+00:00")).timestamp()
+    if state_path.stat().st_mtime < started:
+        raise ValueError("stale_owner_gateway_state")
+    state = json.loads(state_path.read_text(encoding="utf-8"))
+    if state.get("platforms", {}).get("feishu", {}).get("state") != "connected":
+        raise ValueError("owner_gateway_not_connected")
+
+
+def verify_removed(service):
+    import yaml
+    from dotenv import dotenv_values
+
+    config, env = profile_paths()
+    servers = yaml.safe_load(config.read_text(encoding="utf-8")).get("mcp_servers") or {}
+    if service.server in servers or service.key_name in dotenv_values(env, interpolate=False):
+        raise ValueError("mcp_still_configured")
+
+
+def docker(*args, timeout=10, payload=b""):
+    return subprocess.run(
+        ["docker", *args], input=payload, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL,
+        timeout=timeout, check=True,
+    ).stdout.decode().strip()
+
+
+def mount_path(value):
+    if os.name == "nt":
+        match = re.fullmatch(r"/(?:run/desktop/mnt/host|host_mnt)/([a-zA-Z])(/.*)", value)
+        if match:
+            value = f"{match[1]}:{match[2]}"
+    return Path(value).resolve(strict=True)
+
+
+def manage(root, assistant_id, mode, service_id="git-info"):
+    if service_id not in SERVICES:
+        raise ValueError("unknown_mcp_service")
+    if mode not in {"enable", "disable"} or not re.fullmatch(r"[a-f0-9]{8}", assistant_id):
+        raise ValueError("invalid_managed_request")
+    home = Path(root).resolve(strict=True) / assistant_id
+    if home.resolve(strict=True) != home:
+        raise ValueError("invalid_assistant_directory")
+    container = f"hermes-bind-{assistant_id}"
+    container_id, mounts_text = docker(
+        "inspect", "--format", "{{.Id}}|{{json .Mounts}}", container,
+    ).split("|", 1)
+    mounts = [item for item in json.loads(mounts_text) if item["Destination"] == "/opt/data"]
+    if (
+        len(mounts) != 1
+        or mounts[0]["Type"] != "bind"
+        or not mounts[0]["RW"]
+        or mount_path(mounts[0]["Source"]) != home
+    ):
+        raise ValueError("invalid_container_mount")
+    # Hermes owns its mounted home after startup, including under rootless Docker.
+    record = json.loads(docker(
+        "exec", "--user", "0", container_id, "python", "-c",
+        "from pathlib import Path; p=Path('/opt/data/bind.json'); "
+        "assert p.is_file() and not p.is_symlink(); print(p.read_text())",
+    ))
+    if record.get("agent_id") != assistant_id or record.get("container_name") != container:
+        raise ValueError("invalid_assistant_record")
+    source = Path(__file__).read_text(encoding="utf-8")
+    editor = Path(__file__).with_name("ensure_hermes_mcp.py").read_text(encoding="utf-8")
+    payload = json.dumps({
+        "editor": editor,
+        "source": source,
+        "key": sys.stdin.read(513),
+        "private": os.environ.get("AGENT_ASSISTANT_MCP_PRIVATE") == "1",
+    }).encode()
+    docker("exec", "-i", container_id, "python", "-c", source, "apply", mode, service_id,
+           timeout=60, payload=payload)
+    docker("restart", "-t", "10", container_id, timeout=25)
+    started = docker("inspect", "--format", "{{.State.StartedAt}}", container_id)
+    deadline = time.monotonic() + 50
+    while True:
+        try:
+            docker("exec", container_id, "python", "-c", source, "ready", started, timeout=4)
+            break
+        except (subprocess.CalledProcessError, subprocess.TimeoutExpired):
+            if time.monotonic() >= deadline:
+                raise
+            time.sleep(1)
+    check = "probe" if mode == "enable" else "verify-removed"
+    docker("exec", container_id, "python", "-c", source, check, service_id, timeout=45)
+
+
+def main(args):
+    if len(args) in {4, 5} and args[0] == "--managed-v1":
+        manage(*args[1:])
+    elif args[0] == "apply":
+        from types import ModuleType
+
+        payload = json.load(sys.stdin)
+        editor = ModuleType("ensure_hermes_mcp")
+        editor.__file__ = "/opt/hermes/ensure_hermes_mcp.py"
+        sys.modules[editor.__name__] = editor
+        exec(payload["editor"], editor.__dict__)
+        sys.stdin = io.StringIO(payload["key"])
+        change_profile(args[1], payload["source"], args[2], private=payload.get("private") is True)
+    elif len(args) == 2 and args[0] == "probe":
+        probe_tools(SERVICES[args[1]])
+    elif len(args) == 2 and args[0] == "verify-removed":
+        verify_removed(SERVICES[args[1]])
+    elif args[0] == "ready":
+        owner_ready(args[1])
+    else:
+        raise ValueError("invalid_managed_request")
+
+
+if __name__ == "__main__":
+    try:
+        main(sys.argv[1:])
+    except Exception:
+        sys.exit(1)

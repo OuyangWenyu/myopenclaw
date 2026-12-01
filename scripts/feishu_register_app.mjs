@@ -13,6 +13,9 @@ import { spawn, spawnSync } from "node:child_process";
 import fs from "node:fs";
 import http from "node:http";
 import { createRequire } from "node:module";
+import { createInterface } from "node:readline";
+import { randomUUID } from "node:crypto";
+import { waitForScanOwner } from "./feishu_scan_owner.mjs";
 import os from "node:os";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
@@ -30,27 +33,27 @@ const CONNECT_PATTERN = /connected to wss:\/\//;
 const READY_HOLD_MS = 10 * 60 * 1000;
 const FAILURE_HOLD_MS = 60 * 1000;
 
+function runBinder(args, options = {}) {
+  const python = process.env.AGENT_BIND_PYTHON;
+  const command = python || "uv";
+  const prefix = python ? [] : ["run", "--with", "pyyaml", "python3"];
+  return spawnSync(command, [...prefix, "scripts/bind_agent.py", ...args], {
+    cwd: repoRoot,
+    encoding: "utf8",
+    ...options,
+  });
+}
+
 /**
  * Load the registerApp options from the committed defaults file.
  *
  * @returns {object} Options without the QR callback, which this process adds.
  */
-function loadOptions() {
-  const result = spawnSync(
-    "uv",
-    [
-      "run",
-      "--with",
-      "pyyaml",
-      "python3",
-      "scripts/bind_agent.py",
-      "--print-register-options",
-    ],
-    { cwd: repoRoot, encoding: "utf8" },
-  );
+function loadOptions(timeout) {
+  const result = runBinder(["--print-register-options"], { timeout });
   if (result.status !== 0) {
     process.stderr.write(result.stderr || "failed to load register options\n");
-    process.exit(result.status || 1);
+    throw new Error("register_options_unavailable");
   }
   return JSON.parse(result.stdout);
 }
@@ -267,10 +270,10 @@ async function waitForConnection(container, options = {}) {
 /**
  * Stop the one container this bind started.
  *
- * @param {{container_name: string, compose_file: string, compose_project?: string}} record
+ * @param {{container_name: string, compose_file: string}} record
  * @returns {{ok: boolean, text: string}}
  */
-function stopContainer(record) {
+function stopContainer(record, timeout) {
   const result = spawnSync(
     "docker",
     [
@@ -282,7 +285,7 @@ function stopContainer(record) {
       "stop",
       record.container_name,
     ],
-    { encoding: "utf8" },
+    { encoding: "utf8", timeout },
   );
   return {
     ok: result.status === 0,
@@ -293,20 +296,14 @@ function stopContainer(record) {
 /**
  * Ask bind_agent.py to record the failure in bind.json.
  *
- * @param {{agent_id: string, compose_file: string, compose_project?: string}} record
+ * @param {{agent_id: string, compose_file: string}} record
  * @param {string} reason
  * @returns {boolean} Whether bind.json was updated.
  */
-function markFailed(record, reason) {
+function markFailed(record, reason, timeout) {
   const composeDir = path.dirname(record.compose_file);
-  const result = spawnSync(
-    "uv",
+  const result = runBinder(
     [
-      "run",
-      "--with",
-      "pyyaml",
-      "python3",
-      "scripts/bind_agent.py",
       "--mark-failed",
       "--root",
       record.compose_project ? path.dirname(composeDir) : composeDir,
@@ -315,7 +312,7 @@ function markFailed(record, reason) {
       "--reason",
       reason,
     ],
-    { cwd: repoRoot, encoding: "utf8" },
+    { timeout },
   );
   if (result.status !== 0) {
     process.stderr.write(result.stderr || "failed to mark bind.json\n");
@@ -420,25 +417,47 @@ function listen(url, host, port) {
  * @param {{root: string, envFile: string, dryRun: boolean, credential: object}} request
  * @returns {object} Public launch record from ``bind_agent.py``.
  */
+function launchFailure(reason, result) {
+  const diagnostic = new Error(reason);
+  diagnostic.code = reason;
+  diagnostic.exit = Number.isInteger(result.status) ? result.status : undefined;
+  const stderr = String(result.stderr || "");
+  const hints = [
+    ["app_already_bound", /app already belongs to an assistant/i],
+    ["assistant_path_conflict", /assistant directory (?:already exists|is being prepared)/i],
+    ["binder_missing_key", /DEEPSEEK_API_KEY is required/i],
+    ["binder_input_invalid", /must not contain the app secret|contains a newline|invalid creation ID/i],
+    ["binder_dependency_missing", /ModuleNotFoundError|voice capability module is missing/i],
+    ["compose_network_missing", /network .*not found|declared as external.*could not be found/i],
+    ["compose_image_missing", /no such image|image .*not found|pull access denied/i],
+    ["compose_invalid", /unknown flag|unknown command|invalid compose|services must be a mapping/i],
+    ["compose_name_conflict", /already in use|name conflict/i],
+    ["compose_mount_failed", /invalid mount|mounts denied|OCI runtime|failed to create shim/i],
+    ["compose_socket_failed", /cannot connect to the Docker daemon|error during connect/i],
+    ["disk_full", /no space left on device/i],
+    ["permission_denied", /permission denied|operation not permitted/i],
+    ["file_missing", /No such file or directory|FileNotFoundError/i],
+  ];
+  const osError = result.error?.code;
+  diagnostic.hint = ["ENOENT", "EACCES", "EPERM", "ETIMEDOUT", "EINVAL", "EBADF", "ENOBUFS"]
+    .includes(osError) ? osError : hints.find(([, pattern]) => pattern.test(stderr))?.[0];
+  return diagnostic;
+}
+
 function applyCredential(request) {
-  const result = spawnSync(
-    "uv",
+  const result = runBinder(
     [
-      "run",
-      "--with",
-      "pyyaml",
-      "python3",
-      "scripts/bind_agent.py",
       "--materialize-stdin",
       "--root",
       request.root,
       "--env-file",
       request.envFile,
+      ...(request.creationId ? ["--creation-id", request.creationId] : []),
     ],
     {
-      cwd: repoRoot,
       input: JSON.stringify(request.credential),
-      encoding: "utf8",
+      timeout: request.timeout,
+      ...(request.guardFd ? { stdio: ["pipe", "pipe", "pipe", request.guardFd] } : {}),
     },
   );
   const secret = request.credential.client_secret || "";
@@ -450,11 +469,14 @@ function applyCredential(request) {
   }
   if (result.status !== 0) {
     process.stderr.write(result.stderr || "materialize failed\n");
-    const error = new Error("materialize failed");
-    error.code = "materialize_failed";
-    throw error;
+    throw launchFailure("materialize_failed", result);
   }
-  const record = JSON.parse(result.stdout);
+  let record;
+  try {
+    record = JSON.parse(result.stdout);
+  } catch {
+    throw launchFailure("malformed_binder_output", result);
+  }
   if (!request.dryRun) {
     const up = spawnSync(record.up_command[0], record.up_command.slice(1), {
       encoding: "utf8",
@@ -571,6 +593,123 @@ async function scan() {
   }
 }
 
+// The managed protocol uses stdin for trusted input and stdout for public job state.
+async function managedScan({ isolated = false } = {}) {
+  const input = createInterface({ input: process.stdin, crlfDelay: Infinity });
+  const lines = input[Symbol.asyncIterator]();
+  const emit = (event) => process.stdout.write(`${JSON.stringify(event)}\n`);
+  let record;
+  let stage = "prepare";
+  try {
+    const first = await lines.next();
+    const job = JSON.parse(first.value || "{}");
+    const guardFd = Number(process.env.AGENT_CREATION_GUARD_FD || 0);
+    const remaining = () => job.expires_at_ms - Date.now();
+    const launchBudgetMs = 120_000;
+    if (
+      !Number.isSafeInteger(job.expires_at_ms) || remaining() <= launchBudgetMs ||
+      remaining() > 610_000 ||
+      typeof job.owner_digest !== "string" || !/^[0-9a-f]{64}$/.test(job.owner_digest) ||
+      !path.isAbsolute(job.root || "") || !path.isAbsolute(job.env_file || "") ||
+      (isolated && (!/^[0-9a-f]{32}$/.test(job.creation_id || "") ||
+        !Number.isSafeInteger(guardFd) || guardFd < 3))
+    ) {
+      throw new Error("invalid_job");
+    }
+    const dependencyRoot = process.env.AGENT_BIND_PACKAGE_ROOT || packageRoot;
+    const require = createRequire(path.join(dependencyRoot, "package.json"));
+    const sdk = require("@larksuiteoapi/node-sdk");
+    const qrcode = require("qrcode");
+    const options = loadOptions(15_000);
+    const scanBudget = remaining() - launchBudgetMs;
+    if (scanBudget <= 0) throw new Error("expired");
+    const challenge = `绑定验证 ${randomUUID().replaceAll("-", "")}`;
+    let awaitingScan = true;
+    let qrVersion = 0;
+    stage = "scan";
+    const result = await sdk.registerApp({
+      ...options,
+      createOnly: true,
+      signal: AbortSignal.timeout(scanBudget),
+      onQRCodeReady(info) {
+        const version = ++qrVersion;
+        void qrcode.toDataURL(info.url, { width: 288, margin: 3 }).then((image) => {
+          if (awaitingScan && version === qrVersion) {
+            emit({ event: "scan", qr_png: image.split(",", 2)[1] });
+          }
+        }).catch(() => {});
+      },
+    });
+    awaitingScan = false;
+    const scanner = result.user_info;
+    if (!scanner?.open_id || (scanner.tenant_brand && scanner.tenant_brand !== "feishu") ||
+        !/^cli_[a-zA-Z0-9]+$/.test(result.client_id)) {
+      throw new Error("scanner_identity_missing");
+    }
+    const proofBudget = remaining() - launchBudgetMs;
+    if (proofBudget <= 0) throw new Error("expired");
+    stage = "proof";
+    const proof = waitForScanOwner(sdk, result, {
+      ownerDigest: job.owner_digest,
+      scannerOpenId: scanner.open_id,
+      challenge,
+    }, proofBudget);
+    emit({ event: "proof", app_id: result.client_id, challenge });
+    if (!await proof) throw new Error("owner_not_verified");
+    emit({ event: "owner_verified" });
+    const approval = await lines.next();
+    if (approval.value !== "proceed" || remaining() <= 0) throw new Error("expired");
+    const launchDeadline = Date.now() + launchBudgetMs;
+    const launchRemaining = () => Math.min(remaining(), launchDeadline - Date.now());
+    stage = "launch";
+    emit({ event: "starting" });
+    record = applyCredential({
+      root: job.root, envFile: job.env_file, dryRun: true, timeout: Math.min(20_000, launchRemaining()),
+      creationId: isolated ? job.creation_id : undefined,
+      guardFd: isolated ? guardFd : undefined,
+      credential: {
+        client_id: result.client_id, client_secret: result.client_secret,
+        open_id: scanner.open_id, tenant_brand: "feishu",
+      },
+    });
+    if (!record.created || launchRemaining() <= 0) throw new Error("launch_rejected");
+    if (isolated && (record.agent_id !== job.creation_id.slice(0, 8) ||
+        record.compose_project !== `hermes-bind-${job.creation_id}`)) {
+      throw new Error("isolated_launch_required");
+    }
+    const started = spawnSync(record.up_command[0], record.up_command.slice(1), {
+      encoding: "utf8", timeout: Math.min(30_000, launchRemaining()),
+      ...(isolated ? { stdio: ["ignore", "pipe", "pipe", guardFd] } : {}),
+    });
+    if (started.status !== 0) throw launchFailure("compose_failed", started);
+    stage = "connection";
+    if (launchRemaining() <= 0) throw new Error("expired");
+    const connection = await waitForConnection(record.container_name, {
+      timeoutMs: Math.min(CONNECT_TIMEOUT_MS, launchRemaining()),
+    });
+    if (!connection.ok || launchRemaining() <= 0) throw new Error("connection_unverified");
+    stage = "persist";
+    emit({ event: "ready", assistant_id: record.agent_id });
+    if ((await lines.next()).value !== "commit") throw new Error("ownership_not_saved");
+  } catch (error) {
+    if (record?.created && !isolated) {
+      stopContainer(record, 20_000);
+      markFailed(record, "managed_creation_failed", 15_000);
+    }
+    const expired = ["expired_token", "abort"].includes(error?.code) || error?.message === "expired";
+    const errorName = error?.code || error?.message;
+    const reason = ["materialize_failed", "malformed_binder_output", "compose_failed", "secret_leaked",
+      "launch_rejected", "isolated_launch_required", "connection_unverified", "ownership_not_saved",
+      "owner_not_verified", "scanner_identity_missing", "register_options_unavailable", "invalid_job",
+      "expired", "expired_token", "abort"].includes(errorName) ? errorName : "unknown";
+    emit({ event: expired ? "expired" : "failed", stage, reason, hint: error?.hint, exit: error?.exit });
+    process.exitCode = 1;
+  } finally {
+    input.close();
+    process.stdin.pause();
+  }
+}
+
 /**
  * Read one flag value from argv.
  *
@@ -599,7 +738,13 @@ function fail(error) {
 const pageUrl = argValue("--render-page") || argValue("--serve-check");
 const host = argValue("--host") || LOOPBACK_HOST;
 
-if (process.argv.includes("--print-options")) {
+if (process.argv.includes("--managed-protocol-version")) {
+  process.stdout.write("2\n");
+} else if (process.argv.includes("--managed-v2")) {
+  managedScan({ isolated: true });
+} else if (process.argv.includes("--managed-v1")) {
+  managedScan();
+} else if (process.argv.includes("--print-options")) {
   process.stdout.write(`${JSON.stringify(loadOptions())}\n`);
 } else if (pageUrl && host !== LOOPBACK_HOST) {
   process.stderr.write("the bind page listens on 127.0.0.1 only\n");
