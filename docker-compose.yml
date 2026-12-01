@@ -557,7 +557,7 @@ services:
     build:
       context: ../aisecretary
       dockerfile: Dockerfile
-    image: myopenclaw/aisecretary:v0.2.4
+    image: myopenclaw/aisecretary:v0.2.5
     container_name: aisecretary
     restart: unless-stopped
     ports:

@@ -87,7 +87,8 @@ docker exec -T hermes sh -lc 'cat /opt/data/state/minutes_ingest_retry.json'
 ## 行为约定
 
 - **幂等/并发**：处理前先写 `minutes_ingest` 的 `in_progress` claim；`ok` 粘性（非 `--force` 重跑失败不会覆盖回 error；`--force` 会显式重跑）；抽取失败会把 claim 释放为 `error`，重试立即可用；`in_progress` 超过 `MINUTES_CLAIM_STALE_SECONDS` 可被重新抢占。已成功场次再次触发返回 `skipped`（`reason=already_ok`），`--force` 可强制重跑；另一轮正在处理时返回 `skipped`（`reason=in_progress`），hook 退出 1 保留重试队列。
-- **去重**：LLM 同时看当前未完成事务；同一件事输出 `action=update` + `update_id`，只有 confidence ≥ 0.7、id 合法、且**标题归一化后一致/互相包含**才更新原事务；否则降级新建并在备注写 `【待确认重复】<id>`。
+- **去重/更新**：LLM 同时看当前未完成事务；同一件事输出 `action=update` + `update_id`，并必须把目标事务标题**逐字复制**到 `update_title`。只有 confidence ≥ 0.7、id 合法、且 `update_title` 归一化后与库内标题相等才更新原事务；否则降级新建并在备注写 `【待确认重复】<id>`。`item.title` 可以是转述。
+- **状态更新**：会议明确表达「开始/推进/等待反馈/完成」时可更新 `status`；仅允许向前（`new→in_progress→waiting_feedback→done`，额外允许 `waiting_feedback→in_progress`），`done` 要求 confidence ≥ 0.8；`status_evidence` 必须逐字出现在会议摘要/整理稿中，否则状态不变并在备注写 `【状态未变】`。变更留 `【状态】<old> → <new>（<evidence>）`。create 永远 `new`。
 - **owner**：新建事务一律用 `MINUTES_DEFAULT_OWNER`；LLM 返回的 owner 不被采用（执行人写进 notes/next_action）。
 - **来源**：新事务备注带 `【来源】会议标题 · YYYY-MM-DD · 分享链接`；更新追加 `【会议更新】...`；标题中的换行会被压成空格。
 - **输入边界**：摘要 8k / 整理稿 16k / 单场最多 50 条 / 去重上下文 300 条，防止超长注入与费用放大。
