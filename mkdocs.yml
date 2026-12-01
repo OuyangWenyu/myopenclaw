@@ -102,6 +102,7 @@ nav:
       - 服务健康通知: server-health-notifier.md
       - 服务健康通知部署记录 (2026-11-02): deployment-20261102-health-notifier.md
       - 千问办公 AI听记: qwennote-mcp-hermes.md
+      - 听记 → 事务库: minutes-to-transactions.md
   - 调研与设计:
       - 手机↔PC Agent 桥接调研: agent-mobile-pc-bridge-research.md
       - 本地 Agent Hub 调研: local-agent-hub-research.md
