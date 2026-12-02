@@ -455,6 +455,8 @@ def test_pool_compose_runs_one_multiplex_gateway(tmp_path: Path) -> None:
     # 凭据按 profile 放；容器级 env_file 会让 root 网关抢走某个助手 app_id
     assert "env_file" not in service
     assert "HERMES_PROFILE" not in service["environment"]
+    # wrapper 靠它保留整池 desired_state、跳过「只留本 profile」的清扫
+    assert service["environment"]["HERMES_POOL"] == "1"
     assert service["volumes"][0] == f"{tmp_path}:/opt/data"
     assert service["deploy"]["resources"]["limits"]["memory"] == "4g"
     assert service["logging"]["driver"] == "local"

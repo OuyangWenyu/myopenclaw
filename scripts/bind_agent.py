@@ -352,6 +352,9 @@ def pool_compose_document(
       (``feishu_app_lock``).
     * no ``HERMES_PROFILE`` — the wrapper then keeps the root slot (``default``)
       and the named slots are folded into it by ``container_boot``.
+    * ``HERMES_POOL=1`` — without it the wrapper deletes every sibling profile's
+      ``gateway_state.json`` and sweeps their gateway slots, so only one
+      assistant would come back after a restart.
     * ``gateway run --replace`` — the root gateway takes over the home and
       reconnects every bot of this container after a restart.
 
@@ -382,6 +385,9 @@ def pool_compose_document(
                 "command": "gateway run --replace",
                 "environment": {
                     "TZ": str(defaults["container"]["fixed_env"].get("TZ", "Asia/Shanghai")),
+                    # 池模式开关：wrapper 保留全部 profile 的 desired_state，
+                    # 并跳过「只留本 profile」的网关清扫（见 entrypoint-wrapper.sh）。
+                    "HERMES_POOL": "1",
                 },
                 "volumes": [
                     f"{home}:/opt/data",

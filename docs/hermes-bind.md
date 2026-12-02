@@ -117,20 +117,20 @@ uv run --with pyyaml python3 scripts/bind_agent.py \
         └── gateway_state.json desired_state=running（container_boot 据此 fold 进根槽位）
 ```
 
-三条约定，都是刻意的：
+四条约定，都是刻意的：
 
 - **不写 `gateway.standalone`**：池里由根网关服务所有 profile；写了 standalone 就退回「一个 profile 一个网关」，正是 #96 的冲突源。
 - **凭据只写 `profiles/<id>/.env`**：池容器没有 `env_file`，容器级 env 对每个 profile 都可见，会让根网关抢走某个助手的 app_id。
 - **不设 `HERMES_PROFILE`**：wrapper 按 `default` 保留根槽位，命名槽位由 `container_boot` fold 进去；profile 自己的 `.env` 里 `HERMES_PROFILE` 必须等于它的 profile 名。
+- **设 `HERMES_POOL=1`**：wrapper 因此保留整池每个 profile 的 `desired_state`（不删兄弟的 `gateway_state.json`），并跳过「只留本 profile」的网关清扫。**少了它，重启后只有第一个助手上线**。
 
 「一助手一容器」那套（独立 home + `gateway.standalone` + 每助手一份 compose 服务）已经从代码里删除，不再有第二条创建路径。
 
 还没有做的：
 
-1. 镜像侧：`entrypoint-wrapper.sh` 的网关隔离清扫按「只留 `HERMES_PROFILE`」写死，池里要改成「保留清单里的所有 profile」（`fix/hermes-bind-96` 的 `be3f7a7` 是相关改动）。
-2. 执行端：新增 profile 后需要热注册（`hermes -p <id> gateway start`）或等根网关 30s 重扫；`--managed-v2` 的 `ready` 事件要改成读根 `gateway_state.json` 的 `<profile>:feishu` 条目 —— multiplex 下不再写 per-profile 状态文件。
-3. 删除与 MCP：`delete_assistant.py` 仍是「删 home + 删容器」，要改成删 `profiles/<id>`（容器空了再删）；`manage_assistant_git_mcp.py` 里 `OWNER = /opt/data/profiles/owner` 与 `hermes-bind-<id>` 容器名要按 profile 参数化。
-4. 用户系统：寻址从 container 改成 `(container, profile)`，`assistant_creations` 增加 `container_id` / `profile`。
+1. 执行端：新增 profile 后需要热注册（`hermes -p <id> gateway start`）或等根网关 30s 重扫；`--managed-v2` 的 `ready` 事件要改成读根 `gateway_state.json` 的 `<profile>:feishu` 条目 —— multiplex 下不再写 per-profile 状态文件。
+2. 删除与 MCP：`delete_assistant.py` 仍是「删 home + 删容器」，要改成删 `profiles/<id>`（容器空了再删）；`manage_assistant_git_mcp.py` 里 `OWNER = /opt/data/profiles/owner` 与 `hermes-bind-<id>` 容器名要按 profile 参数化。
+3. 用户系统：寻址从 container 改成 `(container, profile)`，`assistant_creations` 增加 `container_id` / `profile`。
 
 ## 停和删
 
