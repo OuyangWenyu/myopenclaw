@@ -23,14 +23,14 @@ node scripts/feishu_register_app.mjs
 
 扫成功后，同一个进程做两件事：
 
-1. 把这个助手写到 `~/.hermes-agents/<id>/`。
-2. 执行 `docker compose -f ~/.hermes-agents/compose.yml -p hermes-bind up -d`，只拉这一个容器。
+1. 把这个助手写成池里的一个 profile：`~/.hermes-agents/local/profiles/<id>/`。
+2. 渲染 `~/.hermes-agents/local/compose.yml` 并 `docker compose -f … -p hermes-pool-local up -d` —— 一个 owner 一个容器，容器里由根网关服务池内所有 profile。
 
-页面变成「已连上，可以私聊」时，脚本已经在容器日志里看到飞书长连接。成功页保留 10 分钟，终端 Ctrl-C 可提前结束。应用密钥只进该目录权限 600 的 `.env`，页面和终端日志都不出现。
+页面变成「已连上，可以私聊」时，脚本已经在容器日志里看到飞书长连接。成功页保留 10 分钟，终端 Ctrl-C 可提前结束。应用密钥只进该 profile 权限 600 的 `.env`，页面和终端日志都不出现。
 
 不要用 `scripts/start.sh` 拉这个助手，也不要在仓库目录里裸跑 `docker compose up`。那两步管的是主栈。
 
-同一个应用编号再扫一次，不会再建第二份目录，只会保证对应容器在跑。飞书没有返回 `open_id` 时，目录不会创建。
+同一个 profile id 再扫一次会被拒绝（`assistant profile already exists`）；同一个飞书应用绑到池里第二个 profile 也会被拒绝。飞书没有返回 `open_id` 时，profile 不会创建。
 
 ## 用户系统接入
 
@@ -73,31 +73,35 @@ node scripts/feishu_register_app.mjs
 
 两把模型钥匙只从仓库根 `.env` 读取：`DEEPSEEK_API_KEY`、`GLM_API_KEY`。
 
-## 两个 profile 与网关
+## 网关拓扑：一个池容器一个根网关
 
-扫码助手的数据目录里有两个 profile：**根 profile**（`config.yaml`）和 **owner**（`profiles/owner/`）。容器只给 owner 起独立网关：
+池容器的数据目录里，**根 profile**（`config.yaml` / `.env`）归容器本身，每个助手是 `profiles/<id>/` 下的一个 profile。占住飞书长连接的是容器里的**根网关**（`command: gateway run --replace`），它按 multiplex 拓扑服务池内全部 profile：
 
-- `profiles/owner/config.yaml` 里写 `gateway.standalone: true` —— v0.23 要求 per-profile 网关显式 opt-in，否则 `gateway run --profile owner` 会和 root 槽抢同一个飞书 app_id，抢不到就以 `feishu_app_lock` 退出；配置还必须有 `_config_version`，缺了会以 exit 78 退出（见 #96）。
-- 飞书凭据（`FEISHU_APP_ID` / `FEISHU_APP_SECRET` / `FEISHU_ALLOWED_USERS` 等）写在 **`profiles/owner/.env`**，不写容器级 `.env` —— 容器级 env 对根 profile 的网关同样可见，它会拿同一个 app_id 去连，把 owner 挤掉。挪到 profile 级之后，根网关没有凭据，也就不会去连。
-- `platforms.api_server` 关掉：容器里根网关已经占了 8642，owner 再绑会冲突。
+- profile 的 `config.yaml` **不写 `gateway.standalone`**：v0.23 里 `standalone` 是"这个 profile 自己起一个网关"的 opt-in（临时兼容垫片），池里写了它就会退回「一个 profile 一个网关」，那个独立网关会和根网关抢同一个飞书 app_id，抢到失败一方以 `feishu_app_lock` 退出（正是 #96 的形态）。
+- 飞书凭据（`FEISHU_APP_ID` / `FEISHU_APP_SECRET` / `FEISHU_ALLOWED_USERS` 等）写在 **`profiles/<id>/.env`**，不写容器级 `.env` —— 容器级 env 对每个 profile 可见，根网关会拿它去连，把该 profile 挤掉。
+- `platforms.api_server` 关掉：容器里根网关已经占了 8642，profile 再绑会冲突。
 
-所以占住飞书长连接的是 owner，同一个应用只能有一条长连接。
+一个飞书应用只能有一条长连接，所以池里**同一个 app 只能属于一个 profile**；`bind_agent.py` 在创建时就拒绝重复绑定。
 
-容器里的隔离清扫（entrypoint）沿用主栈的四槽逻辑，而 v0.23 把网关槽放在 `/run/hermes-service`、旧代码探测 `/run/service`，所以日志里会出现「等满 900s 只见到 0 个 gateway 服务目录 —— 隔离可能扫漏」。这不影响聊天（凭据只在 owner 手里），但多余的网关进程不会被收掉；修这一条要重建镜像（`be3f7a7` 在 `fix/hermes-bind-96` 分支上）。
+容器里的隔离清扫（entrypoint）仍在按「只留 `HERMES_PROFILE`」写死，而 v0.23 的 multiplex 需要「保留所有 profile」——见本文末节与 `fix/hermes-bind-96` 的 `be3f7a7`。
 
-## 一容器多助手（pool，形态 C）
+## 池布局（唯一布局）
 
-同一个用户的多个助手可以放进一个容器：一个 home、多个 profile、**一个**根网关服务全部 profile（Hermes 的 multiplex 拓扑）。`bind_agent.py` 新增两个入口，与上面的「一助手一容器」并存、互不影响：
+一个 owner 一个容器：一个 home、多个 profile、**一个**根网关服务全部 profile（Hermes 的 multiplex 拓扑）。`bind_agent.py` 只做两件事：
 
 ```bash
 # 往池里加一个助手（stdin 传飞书凭据 JSON）
 uv run --with pyyaml python3 scripts/bind_agent.py \
   --materialize-profile --root /srv/pools/<owner> \
-  --profile-id a1b2c3d4 --env-file model.env --create-pool-home < cred.json
+  --profile-id a1b2c3d4 --owner-id <owner> --env-file model.env --create-pool-home < cred.json
 
 # 生成这个池容器的 compose（一个 service、根网关）
 uv run --with pyyaml python3 scripts/bind_agent.py \
   --pool-compose --root /srv/pools/<owner> --owner-id <owner> --write
+
+# 创建失败时只停这一个 profile 的开机 fold，不动同池其他助手
+uv run --with pyyaml python3 scripts/bind_agent.py \
+  --mark-profile-failed --root /srv/pools/<owner> --profile-id a1b2c3d4 --reason "..."
 ```
 
 加完的目录形如：
@@ -113,17 +117,20 @@ uv run --with pyyaml python3 scripts/bind_agent.py \
         └── gateway_state.json desired_state=running（container_boot 据此 fold 进根槽位）
 ```
 
-三条与布局 A 相反的约定，都是刻意的：
+三条约定，都是刻意的：
 
 - **不写 `gateway.standalone`**：池里由根网关服务所有 profile；写了 standalone 就退回「一个 profile 一个网关」，正是 #96 的冲突源。
 - **凭据只写 `profiles/<id>/.env`**：池容器没有 `env_file`，容器级 env 对每个 profile 都可见，会让根网关抢走某个助手的 app_id。
-- **不设 `HERMES_PROFILE`**：wrapper 按 `default` 保留根槽位，命名槽位由 `container_boot` fold 进去。
+- **不设 `HERMES_PROFILE`**：wrapper 按 `default` 保留根槽位，命名槽位由 `container_boot` fold 进去；profile 自己的 `.env` 里 `HERMES_PROFILE` 必须等于它的 profile 名。
 
-还没有做的（切到 C 之前必须补）：
+「一助手一容器」那套（独立 home + `gateway.standalone` + 每助手一份 compose 服务）已经从代码里删除，不再有第二条创建路径。
+
+还没有做的：
 
 1. 镜像侧：`entrypoint-wrapper.sh` 的网关隔离清扫按「只留 `HERMES_PROFILE`」写死，池里要改成「保留清单里的所有 profile」（`fix/hermes-bind-96` 的 `be3f7a7` 是相关改动）。
 2. 执行端：新增 profile 后需要热注册（`hermes -p <id> gateway start`）或等根网关 30s 重扫；`--managed-v2` 的 `ready` 事件要改成读根 `gateway_state.json` 的 `<profile>:feishu` 条目 —— multiplex 下不再写 per-profile 状态文件。
-3. 用户系统：寻址从 container 改成 `(container, profile)`，`assistant_creations` 增加 `container_id` / `profile`。
+3. 删除与 MCP：`delete_assistant.py` 仍是「删 home + 删容器」，要改成删 `profiles/<id>`（容器空了再删）；`manage_assistant_git_mcp.py` 里 `OWNER = /opt/data/profiles/owner` 与 `hermes-bind-<id>` 容器名要按 profile 参数化。
+4. 用户系统：寻址从 container 改成 `(container, profile)`，`assistant_creations` 增加 `container_id` / `profile`。
 
 ## 停和删
 

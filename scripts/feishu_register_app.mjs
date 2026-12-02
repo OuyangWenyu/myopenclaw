@@ -294,28 +294,27 @@ function stopContainer(record, timeout) {
 }
 
 /**
- * Ask bind_agent.py to record the failure in bind.json.
+ * Ask bind_agent.py to stop folding this profile and record why it failed.
  *
- * @param {{agent_id: string, compose_file: string}} record
+ * @param {{home: string, profile: string}} record
  * @param {string} reason
- * @returns {boolean} Whether bind.json was updated.
+ * @returns {boolean} Whether the profile state was updated.
  */
 function markFailed(record, reason, timeout) {
-  const composeDir = path.dirname(record.compose_file);
   const result = runBinder(
     [
-      "--mark-failed",
+      "--mark-profile-failed",
       "--root",
-      record.compose_project ? path.dirname(composeDir) : composeDir,
-      "--agent-id",
-      record.agent_id,
+      record.home,
+      "--profile-id",
+      record.profile,
       "--reason",
       reason,
     ],
     { timeout },
   );
   if (result.status !== 0) {
-    process.stderr.write(result.stderr || "failed to mark bind.json\n");
+    process.stderr.write(result.stderr || "failed to mark the profile\n");
     return false;
   }
   return true;
@@ -445,14 +444,32 @@ function launchFailure(reason, result) {
 }
 
 function applyCredential(request) {
+  const ownerId = request.ownerId;
+  const profileId = request.profileId || String(request.creationId || "").slice(0, 8);
+  if (!ownerId || !/^[a-zA-Z0-9_-]{1,40}$/.test(ownerId)) {
+    const error = new Error("invalid pool owner id");
+    error.code = "invalid_pool_owner";
+    throw error;
+  }
+  if (!/^[a-f0-9]{8}$/.test(profileId)) {
+    const error = new Error("invalid assistant id");
+    error.code = "invalid_profile_id";
+    throw error;
+  }
+  // 一个 owner 一个池容器：home 在 <root>/<owner>，加 profile 不影响同池其他助手。
+  const poolHome = path.join(request.root, ownerId);
   const result = runBinder(
     [
-      "--materialize-stdin",
+      "--materialize-profile",
       "--root",
-      request.root,
+      poolHome,
+      "--profile-id",
+      profileId,
+      "--owner-id",
+      ownerId,
       "--env-file",
       request.envFile,
-      ...(request.creationId ? ["--creation-id", request.creationId] : []),
+      "--create-pool-home",
     ],
     {
       input: JSON.stringify(request.credential),
@@ -478,9 +495,22 @@ function applyCredential(request) {
     throw launchFailure("malformed_binder_output", result);
   }
   if (!request.dryRun) {
-    const up = spawnSync(record.up_command[0], record.up_command.slice(1), {
-      encoding: "utf8",
-    });
+    // 池容器只有一份 compose：先渲染再 up（容器已在跑时 up -d 是幂等的）。
+    const composed = runBinder(
+      ["--pool-compose", "--root", poolHome, "--owner-id", ownerId, "--write"],
+      { timeout: request.timeout },
+    );
+    if (composed.status !== 0) {
+      process.stderr.write(composed.stderr || "pool compose failed\n");
+      const error = new Error("pool compose failed");
+      error.code = "compose_failed";
+      throw error;
+    }
+    const up = spawnSync(
+      "docker",
+      ["compose", "-f", path.join(poolHome, "compose.yml"), "-p", record.container_name, "up", "-d"],
+      { encoding: "utf8" },
+    );
     if (up.status !== 0) {
       process.stderr.write(up.stderr || "compose up failed\n");
       const error = new Error("compose up failed");
@@ -549,6 +579,9 @@ async function scan() {
     const record = applyCredential({
       root: path.join(os.homedir(), ".hermes-agents"),
       envFile: path.join(repoRoot, ".env"),
+      // 本地单人流程也走池：一个 owner 一个容器，profile 名随机 8 位 hex。
+      ownerId: "local",
+      profileId: randomUUID().replaceAll("-", "").slice(0, 8),
       dryRun: false,
       credential: {
         client_id: result.client_id,
@@ -560,7 +593,8 @@ async function scan() {
 
     const connection = await waitForConnection(record.container_name);
     if (!connection.ok) {
-      const stopped = stopContainer(record);
+      // 池里没有「这台助手自己的容器」可停：拉不起来就只记失败。
+      const stopped = record.compose_file ? stopContainer(record) : { ok: true, text: "" };
       if (!stopped.ok) {
         process.stderr.write(stopped.text || "failed to stop the container\n");
       }
@@ -768,6 +802,8 @@ if (process.argv.includes("--managed-protocol-version")) {
     const record = applyCredential({
       root,
       envFile,
+      ownerId: argValue("--owner-id"),
+      profileId: argValue("--profile-id"),
       dryRun: process.argv.includes("--dry-run"),
       credential,
     });

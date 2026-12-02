@@ -1,4 +1,4 @@
-"""Behavior tests for the bind script's closing UX.
+﻿"""Behavior tests for the bind script's closing UX.
 
 These tests never talk to a real Docker daemon: the ``docker`` binary on PATH
 is a small shell script that records its argv and answers ``logs`` according
@@ -168,28 +168,26 @@ def test_serve_check_refuses_an_occupied_port(tmp_path: Path) -> None:
     assert "client_secret" not in completed.stdout + completed.stderr
 
 
-def test_mark_failed_keeps_identity_and_records_the_reason(tmp_path: Path) -> None:
-    home = tmp_path / "agents" / "aabbccdd"
-    home.mkdir(parents=True)
-    record = {
-        "agent_id": "aabbccdd",
-        "client_id": "cli_test",
-        "open_id": "ou_scanner",
-        "tenant_brand": "feishu",
-        "container_name": "hermes-bind-aabbccdd",
-        "created_at": "2026-11-13T00:00:00Z",
-        "status": "ready",
-    }
-    (home / "bind.json").write_text(json.dumps(record), encoding="utf-8")
+def test_mark_profile_failed_stops_only_that_profile(tmp_path: Path) -> None:
+    """A failed creation records its reason and stops folding, siblings untouched."""
+    pool = tmp_path / "pool"
+    profile = pool / "profiles" / "aabbccdd"
+    sibling = pool / "profiles" / "11223344"
+    for entry in (profile, sibling):
+        entry.mkdir(parents=True)
+        (entry / "gateway_state.json").write_text(
+            json.dumps({"desired_state": "running", "gateway_state": "running"}),
+            encoding="utf-8",
+        )
 
     completed = subprocess.run(
         [
             sys.executable,
             "scripts/bind_agent.py",
-            "--mark-failed",
+            "--mark-profile-failed",
             "--root",
-            str(tmp_path / "agents"),
-            "--agent-id",
+            str(pool),
+            "--profile-id",
             "aabbccdd",
             "--reason",
             "no websocket",
@@ -200,26 +198,27 @@ def test_mark_failed_keeps_identity_and_records_the_reason(tmp_path: Path) -> No
         check=False,
     )
     assert completed.returncode == 0, completed.stderr
-    updated = json.loads((home / "bind.json").read_text(encoding="utf-8"))
+    updated = json.loads((profile / "gateway_state.json").read_text(encoding="utf-8"))
+    assert updated["desired_state"] == "stopped"
     assert updated["status"] == "failed"
     assert updated["failure_reason"] == "no websocket"
-    assert updated["failed_at"].endswith("Z")
-    assert updated["client_id"] == "cli_test"
-    assert updated["open_id"] == "ou_scanner"
-    assert not (home / "bind.json.tmp").exists()
+    assert not (profile / "gateway_state.json.tmp").exists()
+    # 同池其他助手不受影响
+    untouched = json.loads((sibling / "gateway_state.json").read_text(encoding="utf-8"))
+    assert untouched == {"desired_state": "running", "gateway_state": "running"}
 
 
-def test_mark_failed_reports_a_missing_record_without_a_traceback(
+def test_mark_profile_failed_reports_a_missing_profile_without_a_traceback(
     tmp_path: Path,
 ) -> None:
     completed = subprocess.run(
         [
             sys.executable,
             "scripts/bind_agent.py",
-            "--mark-failed",
+            "--mark-profile-failed",
             "--root",
-            str(tmp_path / "agents"),
-            "--agent-id",
+            str(tmp_path / "pool"),
+            "--profile-id",
             "deadbeef",
             "--reason",
             "gone",
@@ -230,5 +229,7 @@ def test_mark_failed_reports_a_missing_record_without_a_traceback(
         check=False,
     )
     assert completed.returncode == 1
-    assert "bind.json not found" in completed.stderr
+    assert "assistant profile is missing" in completed.stderr
+    assert "Traceback" not in completed.stderr
+
     assert "Traceback" not in completed.stderr
