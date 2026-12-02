@@ -5,8 +5,8 @@
 结束后 drain 事务入库失败队列（只写 stderr）。
 
 提交模式：--commit <uuid> [--md <path>]
-1. 调 qwennote_autoscan.py --commit（记账）；
-2. 调 minutes_ingest_hook.py → aisecretary；
+1. 调 minutes_ingest_hook.py → aisecretary（失败先入重试队列）；
+2. 调 qwennote_autoscan.py --commit（记账）；
 3. 输出 JSON:{committed, ingested}；
 4. hook 失败入重试队列，但 commit 仍算成功（不拖垮听记整理）。
 
@@ -16,6 +16,8 @@
 from __future__ import annotations
 
 import argparse
+import contextlib
+import fcntl
 import json
 import os
 import subprocess
@@ -77,9 +79,21 @@ def _load_queue(path: Path) -> dict:
 def _save_queue(path: Path, queue: dict) -> None:
     path = Path(path)
     path.parent.mkdir(parents=True, exist_ok=True)
-    tmp = path.with_name(path.name + ".tmp")
+    tmp = path.with_name(f"{path.name}.tmp.{os.getpid()}")
     tmp.write_text(json.dumps(queue, ensure_ascii=False, indent=1), encoding="utf-8")
     os.replace(tmp, path)
+
+
+@contextlib.contextmanager
+def _queue_lock(path: Path):
+    lock_path = Path(str(path) + ".lock")
+    lock_path.parent.mkdir(parents=True, exist_ok=True)
+    with open(lock_path, "a+") as handle:
+        fcntl.flock(handle, fcntl.LOCK_EX)
+        try:
+            yield
+        finally:
+            fcntl.flock(handle, fcntl.LOCK_UN)
 
 
 def load_queue(path: Path) -> dict:
@@ -87,18 +101,19 @@ def load_queue(path: Path) -> dict:
 
 
 def enqueue_retry(path: Path, uuid: str, md: str, error: str) -> None:
-    queue = _load_queue(path)
-    entry = queue.get(uuid) or {"attempts": 0}
-    entry.update(
-        {
-            "md": md,
-            "last_error": (error or "hook failed")[:500],
-            "ts": datetime.now().astimezone().isoformat(),
-            "attempts": int(entry.get("attempts", 0)) + 1,
-        }
-    )
-    queue[uuid] = entry
-    _save_queue(path, queue)
+    with _queue_lock(path):
+        queue = _load_queue(path)
+        entry = queue.get(uuid) or {"attempts": 0}
+        entry.update(
+            {
+                "md": md,
+                "last_error": (error or "hook failed")[:500],
+                "ts": datetime.now().astimezone().isoformat(),
+                "attempts": int(entry.get("attempts", 0)) + 1,
+            }
+        )
+        queue[uuid] = entry
+        _save_queue(path, queue)
 
 
 def drain_retry(
@@ -107,9 +122,12 @@ def drain_retry(
     queue = _load_queue(path)
     if not queue:
         return
-    changed = False
+    removals: set[str] = set()
+    updates: dict[str, dict] = {}
     processed = 0
-    for uuid in list(queue):
+    for uuid in sorted(
+        queue, key=lambda key: (int(queue[key].get("attempts", 0)), key)
+    ):
         if processed >= max_items:
             break
         processed += 1
@@ -117,8 +135,7 @@ def drain_retry(
         attempts = int(entry.get("attempts", 0))
         if attempts >= MAX_ATTEMPTS:
             print(f"[minutes] drop {uuid} after {MAX_ATTEMPTS} attempts", file=sys.stderr)
-            queue.pop(uuid, None)
-            changed = True
+            removals.add(uuid)
             continue
 
         md = entry.get("md") or ""
@@ -130,20 +147,24 @@ def drain_retry(
         if not md or not Path(md).is_file():
             entry["attempts"] = attempts + 1
             entry["last_error"] = "md not found"
-            changed = True
             if entry["attempts"] >= MAX_INPUT_ATTEMPTS:
                 print(
                     f"[minutes] drop {uuid} after {MAX_INPUT_ATTEMPTS} md misses",
                     file=sys.stderr,
                 )
-                queue.pop(uuid, None)
+                removals.add(uuid)
             else:
+                updates[uuid] = entry
                 print(f"[minutes] retry {uuid} pending: md not found", file=sys.stderr)
             continue
 
         code, stdout, stderr = hook(uuid, md)
         if code == 0:
-            queue.pop(uuid, None)
+            removals.add(uuid)
+        elif code == 3:
+            # ingest 被 kill switch 关闭：保留队列，恢复后继续
+            updates[uuid] = entry
+            print(f"[minutes] ingest disabled; keep {uuid} queued", file=sys.stderr)
         else:
             entry["attempts"] = attempts + 1
             entry["last_error"] = (stderr or stdout or "hook failed")[:500]
@@ -152,18 +173,23 @@ def drain_retry(
                     f"[minutes] drop {uuid} after {MAX_INPUT_ATTEMPTS} input errors",
                     file=sys.stderr,
                 )
-                queue.pop(uuid, None)
+                removals.add(uuid)
             elif entry["attempts"] >= MAX_ATTEMPTS:
                 print(f"[minutes] drop {uuid} after {MAX_ATTEMPTS} attempts", file=sys.stderr)
-                queue.pop(uuid, None)
+                removals.add(uuid)
             else:
+                updates[uuid] = entry
                 print(
                     f"[minutes] retry {uuid} failed: {entry['last_error']}",
                     file=sys.stderr,
                 )
-        changed = True
-    if changed:
-        _save_queue(path, queue)
+    if removals or updates:
+        with _queue_lock(path):
+            fresh = _load_queue(path)
+            fresh.update(updates)
+            for uuid in removals:
+                fresh.pop(uuid, None)
+            _save_queue(path, fresh)
 
 
 def find_md_for_uuid(minutes_dir: Path, uuid: str) -> Path | None:
@@ -219,16 +245,11 @@ def _commit(
     state_path: Path,
     minutes_dir: Path,
 ) -> int:
-    scan = _run_autoscan(["--commit", uuid], scan_runner)
-    _pass_through(scan)
-    if scan.returncode != 0:
-        return scan.returncode
-
     md_path = Path(md) if md else find_md_for_uuid(minutes_dir, uuid)
     if md_path is None:
         error = "md not found"
         enqueue_retry(state_path, uuid, "", error)
-        ingested = {"status": "error", "created": 0, "updated": 0, "errors": 0, "error": error}
+        ingested = {"status": "error", "created": 0, "updated": 0, "errors": 1, "error": error}
     else:
         hook = hook_runner(["--uuid", uuid, "--md", str(md_path)])
         if hook.returncode == 0:
@@ -247,9 +268,14 @@ def _commit(
                 "status": "error",
                 "created": 0,
                 "updated": 0,
-                "errors": 0,
+                "errors": 1,
                 "error": error[:500],
             }
+
+    scan = _run_autoscan(["--commit", uuid], scan_runner)
+    _pass_through(scan)
+    if scan.returncode != 0:
+        return scan.returncode
 
     print(
         "JSON:"

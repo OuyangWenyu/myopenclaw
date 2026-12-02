@@ -119,6 +119,39 @@ class TestRetryQueue:
 
         assert load_queue(state) == {}
 
+    def test_drain_keeps_entry_when_disabled(self, tmp_path):
+        state = tmp_path / "retry.json"
+        md = tmp_path / "u-1.md"
+        md.write_text("# x\n", encoding="utf-8")
+        enqueue_retry(state, "u-1", str(md), "boom")
+
+        drain_retry(state, lambda uuid, path: (3, '{"status":"disabled"}', ""))
+
+        queue = load_queue(state)
+        assert "u-1" in queue
+        assert queue["u-1"]["attempts"] == 1
+
+    def test_drain_processes_later_entries_when_first_fails(self, tmp_path):
+        state = tmp_path / "retry.json"
+        queue = {}
+        for i in range(1, 7):
+            md = tmp_path / f"u-{i}.md"
+            md.write_text("# x\n", encoding="utf-8")
+            queue[f"u-{i}"] = {
+                "md": str(md),
+                "attempts": 5 if i < 6 else 0,
+            }
+        state.write_text(json.dumps(queue), encoding="utf-8")
+        called = []
+
+        drain_retry(
+            state,
+            lambda uuid, path: called.append(uuid) or (0, '{"status":"ok"}', ""),
+            max_items=1,
+        )
+
+        assert called == ["u-6"]
+
 
 class TestFindMd:
     def test_finds_md_containing_uuid(self, tmp_path):
@@ -171,7 +204,7 @@ class TestMain:
         assert code == 0
         out = capsys.readouterr().out
         assert '"ingested"' in out
-        assert '"created": 1' in out or '"created":[{"id":"t1"' in out
+        assert '"created": 1' in out
         assert load_queue(state) == {}
 
     def test_commit_hook_failure_enqueues_retry_but_still_commits(self, tmp_path, capsys):
@@ -216,6 +249,8 @@ class TestMain:
         assert out.startswith('scanned=0 new=0')
         assert '"new":[]' in out
         assert hook_calls
+        assert "u-1" in hook_calls[0]
+        assert str(md) in hook_calls[0]
         assert load_queue(state) == {}
 
     def test_scan_propagates_child_exit_code(self, tmp_path):
@@ -245,3 +280,58 @@ class TestMain:
 
         assert code == 0
         assert hooked and str(md) in hooked[0]
+
+    def test_commit_reports_md_missing_as_error_count(self, tmp_path, capsys):
+        state = tmp_path / "retry.json"
+
+        code = main(
+            ["--commit", "u-9"],
+            scan_runner=lambda argv: RunResult(0, 'JSON:{"committed":["u-9"]}\n', ""),
+            hook_runner=lambda argv: RunResult(0, '{"status":"ok"}', ""),
+            state_path=state,
+            minutes_dir=tmp_path / "empty",
+        )
+
+        assert code == 0
+        out = capsys.readouterr().out
+        assert '"errors": 1' in out
+        assert "u-9" in load_queue(state)
+
+    def test_commit_reports_hook_failure_as_error_count(self, tmp_path, capsys):
+        state = tmp_path / "retry.json"
+        md = tmp_path / "u-1.md"
+        md.write_text("# x\n", encoding="utf-8")
+
+        code = main(
+            ["--commit", "u-1", "--md", str(md)],
+            scan_runner=lambda argv: RunResult(0, 'JSON:{"committed":["u-1"]}\n', ""),
+            hook_runner=lambda argv: RunResult(1, "", "down"),
+            state_path=state,
+        )
+
+        assert code == 0
+        out = capsys.readouterr().out
+        assert '"errors": 1' in out
+
+    def test_commit_runs_hook_before_autoscan_commit(self, tmp_path):
+        state = tmp_path / "retry.json"
+        md = tmp_path / "u-1.md"
+        md.write_text("# x\n", encoding="utf-8")
+        events = []
+
+        def scan_runner(argv):
+            events.append("scan")
+            return RunResult(0, 'JSON:{"committed":["u-1"]}\n', "")
+
+        def hook_runner(argv):
+            events.append("hook")
+            return RunResult(0, '{"status":"ok","created":[],"updated":[]}', "")
+
+        main(
+            ["--commit", "u-1", "--md", str(md)],
+            scan_runner=scan_runner,
+            hook_runner=hook_runner,
+            state_path=state,
+        )
+
+        assert events == ["hook", "scan"]

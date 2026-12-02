@@ -7,6 +7,7 @@ from __future__ import annotations
 
 import json
 import os
+import re
 from pathlib import Path
 
 import pytest
@@ -26,9 +27,17 @@ def test_aisecretary_service_gets_minutes_env():
     services = yaml.safe_load(COMPOSE.read_text(encoding="utf-8"))["services"]
     env = services["aisecretary"].get("environment") or []
     joined = "\n".join(env)
-    assert "MINUTES_LLM_API_KEY=" in joined
-    assert "MINUTES_LLM_MODEL=" in joined
-    assert "MINUTES_DEFAULT_OWNER=" in joined
+    assert "MINUTES_LLM_API_KEY=${DEEPSEEK_API_KEY:-}" in joined
+    assert "MINUTES_LLM_MODEL=${MINUTES_LLM_MODEL:-deepseek-flash}" in joined
+    assert "MINUTES_DEFAULT_OWNER=${MINUTES_DEFAULT_OWNER:-}" in joined
+
+
+def test_default_hermes_forwards_minutes_hook_env():
+    services = yaml.safe_load(COMPOSE.read_text(encoding="utf-8"))["services"]
+    joined = "\n".join(services["hermes"].get("environment") or [])
+    assert "MINUTES_INGEST_ENABLED=${MINUTES_INGEST_ENABLED:-1}" in joined
+    assert "MINUTES_INGEST_URL=${MINUTES_INGEST_URL:-http://aisecretary:8000}" in joined
+    assert "MINUTES_DEFAULT_OWNER=${MINUTES_DEFAULT_OWNER:-}" in joined
 
 
 def test_aisecretary_port_is_loopback_only():
@@ -36,14 +45,6 @@ def test_aisecretary_port_is_loopback_only():
     ports = services["aisecretary"].get("ports") or []
     assert ports
     assert all(str(port).startswith("127.0.0.1:") for port in ports)
-
-
-def test_default_hermes_forwards_minutes_hook_env():
-    services = yaml.safe_load(COMPOSE.read_text(encoding="utf-8"))["services"]
-    joined = "\n".join(services["hermes"].get("environment") or [])
-    assert "MINUTES_INGEST_ENABLED=" in joined
-    assert "MINUTES_INGEST_URL=" in joined
-    assert "MINUTES_DEFAULT_OWNER=" in joined
 
 
 def test_env_example_documents_minutes_keys():
@@ -59,8 +60,8 @@ def test_env_example_documents_minutes_keys():
 
 def test_start_sh_installs_cycle_and_hook():
     text = START_SH.read_text(encoding="utf-8")
-    assert "qwennote_cycle.py" in text
-    assert "minutes_ingest_hook.py" in text
+    assert re.search(r"(?m)^\s*install -m 644 .*qwennote_cycle\.py", text)
+    assert re.search(r"(?m)^\s*install -m 644 .*minutes_ingest_hook\.py", text)
     assert ".hermes/scripts" in text
 
 

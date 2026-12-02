@@ -36,8 +36,8 @@ class MinutesMarkdownError(ValueError):
     pass
 
 
-def _section(text: str, header: str) -> str:
-    """取 `## <header>` 到下一个 `## ` 或 `---` 之间的正文。"""
+def _section(text: str, header: str, *, to_end: bool = False) -> str:
+    """取 `## <header>` 到下一个 `## ` 或 `---` 之间的正文；to_end 取到文件末尾。"""
     marker = f"## {header}"
     start = text.find(marker)
     if start < 0:
@@ -46,6 +46,8 @@ def _section(text: str, header: str) -> str:
     if start < 0:
         return ""
     rest = text[start + 1 :]
+    if to_end:
+        return rest.strip()
     end = len(rest)
     for pattern in ("\n## ", "\n---"):
         idx = rest.find(pattern)
@@ -81,7 +83,7 @@ def parse_minutes_markdown(text: str, *, expected_uuid: str) -> dict:
         "start_time": start.isoformat(),
         "share_url": share_match.group(1).strip() if share_match else "",
         "summary": _section(text, "一、AI 摘要"),
-        "digest": _section(text, "四、自动整理"),
+        "digest": _section(text, "四、自动整理", to_end=True),
     }
 
 
@@ -141,7 +143,7 @@ def main(argv=None, sender=None) -> int:
         with open(path, encoding="utf-8") as handle:
             text = handle.read()
         parsed = parse_minutes_markdown(text, expected_uuid=args.uuid)
-    except (OSError, MinutesMarkdownError) as exc:
+    except (OSError, UnicodeDecodeError, ValueError, MinutesMarkdownError) as exc:
         print(f"解析失败: {exc}", file=sys.stderr)
         return 2
 
@@ -155,7 +157,7 @@ def main(argv=None, sender=None) -> int:
         return 0
     if not _ingest_enabled():
         print(json.dumps({"status": "disabled"}, ensure_ascii=False))
-        return 0
+        return 3
 
     try:
         result = send_material(material, url=args.url, sender=sender)
@@ -163,9 +165,11 @@ def main(argv=None, sender=None) -> int:
         print(f"发送失败: {exc}", file=sys.stderr)
         return 1
     print(json.dumps(result, ensure_ascii=False))
-    if isinstance(result, dict) and result.get("status") == "skipped":
-        if result.get("reason") == "in_progress":
+    if isinstance(result, dict):
+        if result.get("status") == "skipped" and result.get("reason") == "in_progress":
             return 1  # 另一轮正在处理：保留重试队列，等 claim 过期后重试
+        if result.get("errors"):
+            return 1  # 逐条失败：入重试队列（aisecretary 侧按来源去重，重跑不会重复）
     return 0
 
 

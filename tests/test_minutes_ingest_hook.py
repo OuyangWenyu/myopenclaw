@@ -84,6 +84,19 @@ class TestParseMarkdown:
         assert material["digest"] == ""
         assert "摘要正文" in material["summary"]
 
+    def test_digest_keeps_internal_rules_and_headings(self):
+        text = SAMPLE_MD.split("## 四、自动整理")[0] + (
+            "## 四、自动整理（要点 / 待办 / 待核）\n\n"
+            "**要点**\n\n1. 第一段\n\n---\n\n"
+            "## 子标题\n\n要推进的：明确并发实现\n"
+        )
+
+        material = parse_minutes_markdown(text, expected_uuid="u-123")
+
+        assert "第一段" in material["digest"]
+        assert "子标题" in material["digest"]
+        assert "要推进的：明确并发实现" in material["digest"]
+
     def test_uuid_mismatch_is_rejected(self):
         with pytest.raises(MinutesMarkdownError):
             parse_minutes_markdown(SAMPLE_MD, expected_uuid="other")
@@ -187,6 +200,49 @@ class TestMain:
             sender=lambda url, payload: sent.append(url) or {},
         )
 
-        assert exit_code == 0
+        assert exit_code == 3
         assert sent == []
         assert '"status": "disabled"' in capsys.readouterr().out
+
+    def test_item_errors_return_retry_exit_code(self, tmp_path):
+        md = tmp_path / "meeting.md"
+        md.write_text(SAMPLE_MD, encoding="utf-8")
+
+        exit_code = main(
+            ["--uuid", "u-123", "--md", str(md)],
+            sender=lambda url, payload: {
+                "status": "error",
+                "errors": ["bad item"],
+                "created": [],
+                "updated": [],
+            },
+        )
+
+        assert exit_code == 1
+
+    def test_invalid_timestamp_returns_input_error(self, tmp_path, capsys):
+        md = tmp_path / "meeting.md"
+        md.write_text(
+            SAMPLE_MD.replace("2026-11-30 17:35:18", "2026-13-40 99:99:99"),
+            encoding="utf-8",
+        )
+
+        exit_code = main(
+            ["--uuid", "u-123", "--md", str(md)],
+            sender=lambda url, payload: {},
+        )
+
+        assert exit_code == 2
+        assert "解析失败" in capsys.readouterr().err
+
+    def test_invalid_utf8_returns_input_error(self, tmp_path, capsys):
+        md = tmp_path / "meeting.md"
+        md.write_bytes(b"# \xff\xfe\n")
+
+        exit_code = main(
+            ["--uuid", "u-123", "--md", str(md)],
+            sender=lambda url, payload: {},
+        )
+
+        assert exit_code == 2
+        assert "解析失败" in capsys.readouterr().err
