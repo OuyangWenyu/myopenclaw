@@ -757,8 +757,13 @@ async function managedScan({ isolated = false } = {}) {
     ) {
       throw new Error("invalid_job");
     }
-    const dependencyRoot = process.env.AGENT_BIND_PACKAGE_ROOT || packageRoot;
-    const require = createRequire(path.join(dependencyRoot, "package.json"));
+    // 池名：交互式创建带企业内 user_id（可读）；队列路径可能只有 owner_digest，
+    // 退回 union_id 摘要前 16 位，保证同一用户仍落到同一个池。
+    const ownerId = /^[A-Za-z0-9_-]{1,64}$/.test(job.owner_id || "")
+      ? job.owner_id
+      : String(job.owner_digest || "").slice(0, 16);
+    if (!ownerId) throw new Error("invalid_job");
+    const dependencyRoot = process.env.AGENT_BIND_PACKAGE_ROOT || packageRoot;    const require = createRequire(path.join(dependencyRoot, "package.json"));
     const sdk = require("@larksuiteoapi/node-sdk");
     const qrcode = require("qrcode");
     const options = loadOptions(15_000);
@@ -804,8 +809,12 @@ async function managedScan({ isolated = false } = {}) {
     const launchRemaining = () => Math.min(remaining(), launchDeadline - Date.now());
     stage = "launch";
     emit({ event: "starting" });
+    const profileId = isolated ? job.creation_id.slice(0, 8) : undefined;
     record = applyCredential({
-      root: job.root, envFile: job.env_file, dryRun: true, timeout: Math.min(20_000, launchRemaining()),
+      root: job.root, envFile: job.env_file, dryRun: false,
+      timeout: Math.min(60_000, launchRemaining()),
+      ownerId,
+      profileId,
       creationId: isolated ? job.creation_id : undefined,
       guardFd: isolated ? guardFd : undefined,
       credential: {
@@ -814,18 +823,14 @@ async function managedScan({ isolated = false } = {}) {
       },
     });
     if (!record.created || launchRemaining() <= 0) throw new Error("launch_rejected");
-    if (isolated && (record.agent_id !== job.creation_id.slice(0, 8) ||
-        record.compose_project !== `hermes-bind-${job.creation_id}`)) {
+    // 池：一个 owner 一个容器，profile 名就是助手 id（creation_id 前 8 位）
+    if (isolated && (record.profile !== profileId ||
+        record.container_name !== `hermes-pool-${ownerId}`)) {
       throw new Error("isolated_launch_required");
     }
-    const started = spawnSync(record.up_command[0], record.up_command.slice(1), {
-      encoding: "utf8", timeout: Math.min(30_000, launchRemaining()),
-      ...(isolated ? { stdio: ["ignore", "pipe", "pipe", guardFd] } : {}),
-    });
-    if (started.status !== 0) throw launchFailure("compose_failed", started);
     stage = "connection";
     if (launchRemaining() <= 0) throw new Error("expired");
-    const connection = await waitForConnection(record.container_name, {
+    const connection = await waitForPoolProfile(record.container_name, record.profile, {
       timeoutMs: Math.min(CONNECT_TIMEOUT_MS, launchRemaining()),
     });
     if (!connection.ok || launchRemaining() <= 0) throw new Error("connection_unverified");
