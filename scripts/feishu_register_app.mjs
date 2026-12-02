@@ -26,7 +26,12 @@ const LOOPBACK_HOST = "127.0.0.1";
 const BIND_PORT = 8766;
 
 // How long to wait for the Feishu websocket before giving up.
-const CONNECT_TIMEOUT_MS = 90_000;
+// A pool cold start (first container on a host, profile materialisation, then the
+// Feishu websocket) can take well over 90 s; timing out early fails a creation
+// whose container is already healthy. Override per host when needed.
+const CONNECT_TIMEOUT_MS = Number(
+  process.env.AGENT_ASSISTANT_CONNECT_TIMEOUT_MS || 180_000,
+);
 const CONNECT_POLL_MS = 2_000;
 const CONNECT_PATTERN = /connected to wss:\/\//;
 // Keep the result page reachable long enough to read it.
