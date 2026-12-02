@@ -137,7 +137,11 @@ else
     # 幽灵 inode（读 I/O error / 写 Resource deadlock / rm 永久失败），2026-11-30
     # 实测踩中且原地无法修复，只能换名绕开。旧名仍然「尽力」写一次，好让还没
     # 更新的旧版 check-cloud-root.sh 也能通过；失败不阻塞（幽灵时必然失败）。
-    printf '%s\n' "${BACKUP_ROOT}" > "${BACKUP_ROOT}/.myopenclaw-backup-root-v2"
+    # 写入失败不阻塞启动：云端可能对隐藏文件返回 EPERM/幽灵 inode；
+    # 只要 legacy 哨兵可读，容器仍能通过校验（幽灵时由容器日志 fail loud）。
+    if ! printf '%s\n' "${BACKUP_ROOT}" > "${BACKUP_ROOT}/.myopenclaw-backup-root-v2" 2>/dev/null; then
+      echo "   ⚠️  无法写入 v2 备份哨兵（云端权限/幽灵 inode），尝试 legacy 哨兵兼容"
+    fi
     printf '%s\n' "${BACKUP_ROOT}" > "${BACKUP_ROOT}/.myopenclaw-backup-root" 2>/dev/null || true
 
     # ── 自动推导 GDRIVE_PAPERS_LOCAL_PATH（若 .env 未设置）────

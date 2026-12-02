@@ -1141,3 +1141,54 @@ class TestIssueNotifierSignals:
         }))
         items = check_issue_notifier(path, now=self.NOW)
         assert items and items[0]["title"] == "飞书通知积压"
+
+
+class TestUptimeKumaDbIntegrity:
+    """kuma.db 损坏（SQLITE_NOTADB）必须进入 AgentOps 信号。"""
+
+    def test_missing_db_returns_no_signal(self, tmp_path):
+        from scripts.collect_agentops import probe_uptime_kuma_db
+
+        assert probe_uptime_kuma_db(tmp_path / "missing.db") == []
+
+    def test_healthy_db_returns_no_signal(self, tmp_path):
+        from scripts.collect_agentops import probe_uptime_kuma_db
+
+        db = tmp_path / "kuma.db"
+        db.write_text("x")
+        ok = MagicMock(returncode=0, stdout="ok\n", stderr="")
+        with patch("scripts.collect_agentops.subprocess.run", return_value=ok):
+            assert probe_uptime_kuma_db(db) == []
+
+    def test_corrupt_db_returns_signal(self, tmp_path):
+        from scripts.collect_agentops import probe_uptime_kuma_db
+
+        db = tmp_path / "kuma.db"
+        db.write_text("not a database")
+        bad = MagicMock(
+            returncode=1,
+            stdout="file is not a database\n",
+            stderr="",
+        )
+        with patch("scripts.collect_agentops.subprocess.run", return_value=bad):
+            items = probe_uptime_kuma_db(db)
+
+        assert len(items) == 1
+        assert "完整性" in items[0]["title"]
+        assert "not a database" in items[0]["evidence"]
+        assert items[0]["needs_human_decision"] is True
+
+    def test_timeout_returns_signal(self, tmp_path):
+        from subprocess import TimeoutExpired
+
+        from scripts.collect_agentops import probe_uptime_kuma_db
+
+        db = tmp_path / "kuma.db"
+        db.write_text("x")
+        with patch(
+            "scripts.collect_agentops.subprocess.run",
+            side_effect=TimeoutExpired("sqlite3", 15),
+        ):
+            items = probe_uptime_kuma_db(db)
+
+        assert items and "无法检查" in items[0]["evidence"]

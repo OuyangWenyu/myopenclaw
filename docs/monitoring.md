@@ -226,16 +226,28 @@ launchctl start ai.myopenclaw.healthchecks-ping
 launchctl list | grep healthchecks
 ```
 
-## 数据备份
+## 数据备份与完整性
 
-Uptime Kuma 所有数据存储在 `~/.uptime-kuma/`（SQLite + 配置）。当前不纳入自动备份，因为：
+Uptime Kuma 所有数据存储在 `~/.uptime-kuma/kuma.db`（SQLite）。2026-12-02 发生
+`SQLITE_NOTADB`（page 1 被清零）后已纳入自动备份：
 
-- 监控配置可在 Uptime Kuma 中手动重建（工作量 < 10 分钟）
-- SQLite 文件小（< 50MB），手动备份即可
+- **每日热备**：`backup-cron` 在每日 02:00 运行 `uptime-kuma/scripts/backup.sh`，
+  先短暂 `docker stop uptime-kuma`（跨容器并发读 WAL 会得到坏 b-tree），再用
+  `sqlite3 .backup` 热备，快照立即 `PRAGMA quick_check` 验收，然后 `docker start`；
+  默认保留 **7 天**（约 120MB/天）。Kuma 停机仅数秒。
+- **恢复**：`./scripts/restore.sh uptime-kuma latest`（自动停/起容器）。
+- **写库硬闸**：`./scripts/setup-uptime-kuma.sh` 在停 Kuma 前执行 `PRAGMA quick_check`，
+  坏库直接拒绝写入并打印恢复指引。
+- **每日巡检**：`scripts/collect_agentops.py` 检查 `kuma.db` 的 `quick_check`，
+  非 `ok` 产出 `Uptime Kuma 数据库完整性异常` 信号，随 morning-triage 进入简报。
 
-如需备份：
+手动验证：
+
 ```bash
-cp -r ~/.uptime-kuma ~/.uptime-kuma.backup.$(date +%Y%m%d)
+sqlite3 ~/.uptime-kuma/kuma.db "PRAGMA quick_check;"
+docker compose exec -T backup-cron env BACKUP_ROOT=/backup UPTIME_KUMA_DATA=/uptime-kuma \
+  bash /uptime-kuma-scripts/backup.sh manual-test
+sqlite3 "$HOME/Google Drive/我的云端硬盘/myopenclaw-backups/uptime-kuma/latest/kuma.db" "PRAGMA quick_check;"
 ```
 
 ## 故障排查
@@ -248,6 +260,15 @@ docker compose ps uptime-kuma
 ```
 
 常见原因：端口 3001 被占用。改 `.env` 中 `UPTIME_KUMA_PORT` 为其他端口。
+
+若日志出现 `SQLITE_NOTADB` / `file is not a database`：
+
+1. 立即 `docker compose stop uptime-kuma`，不要让它继续写坏库。
+2. `sqlite3 ~/.uptime-kuma/kuma.db "PRAGMA quick_check;"` 确认损坏。
+3. 优先用热备恢复：`./scripts/restore.sh uptime-kuma latest`。
+4. 没有热备时，按 `docs/backup.md` 的 `uptime-kuma` 快照/历史文件处理；原始文件先复制到
+   `~/.uptime-kuma/recovery-<date>/`，不要删除。
+5. 恢复后 `./scripts/setup-uptime-kuma.sh --quiet` 对齐监控项。
 
 ### 飞书收不到告警
 
