@@ -18,22 +18,37 @@ from pathlib import Path
 import yaml
 
 from bind_agent import load_defaults
-from manage_assistant_git_mcp import docker
+from manage_assistant_git_mcp import (
+    container_has_profile,
+    docker,
+    pool_containers,
+    safe_is_dir,
+)
 
 ASSISTANT_ID = re.compile(r"[a-f0-9]{8}")
 PENDING_PREFIX = ".deleting-"
 
 
 def _pool_homes(root: Path, assistant_id: str) -> list[Path]:
-    """Pool homes under ``root`` that hold this assistant's profile."""
-    if (root / "profiles" / assistant_id).is_dir():
+    """Pool homes under *root* that hold this assistant's profile.
+
+    The filesystem is the fast path; when the home belongs to the container user
+    (0700) the host cannot look inside, so the containers are asked instead.
+    """
+    if safe_is_dir(root / "profiles" / assistant_id):
         return [root]
     found: list[Path] = []
-    for child in sorted(path for path in root.iterdir() if path.is_dir()):
+    for child in sorted(path for path in root.iterdir() if safe_is_dir(path)):
         if child.name.startswith("."):
             continue
-        if (child / "profiles" / assistant_id).is_dir():
+        if safe_is_dir(child / "profiles" / assistant_id):
             found.append(child)
+    if found:
+        return found
+    for container, owner in pool_containers():
+        candidate = root / owner
+        if safe_is_dir(candidate) and container_has_profile(container, assistant_id):
+            found.append(candidate)
     return found
 
 
@@ -94,6 +109,58 @@ def _remove_tree(path: Path) -> None:
     path.rmdir()
 
 
+def _remove_as_root(home: Path, assistant_id: str) -> None:
+    """Delete the profile through a throwaway root container.
+
+    The pool home is owned by the container user, so the host caller cannot even
+    rename a directory inside it. Removal is the one step that must not be
+    skipped, so it runs where the filesystem is reachable.
+    """
+    image = load_defaults()["container"]["image"]
+    docker(
+        "run", "--rm", "--pull=never", "--network", "none", "--user", "0",
+        "--mount", f"type=bind,source={home},target=/assistant-data",
+        "--entrypoint", "/usr/bin/rm", image, "-rf",
+        f"/assistant-data/profiles/{assistant_id}",
+        f"/assistant-data/profiles/{PENDING_PREFIX}{assistant_id}",
+        timeout=60,
+    )
+
+
+def _remove_home_as_root(home: Path) -> None:
+    """Retire a pool home the host cannot traverse."""
+    image = load_defaults()["container"]["image"]
+    docker(
+        "run", "--rm", "--pull=never", "--network", "none", "--user", "0",
+        "--mount", f"type=bind,source={home.parent},target=/homes",
+        "--entrypoint", "/usr/bin/rm", image, "-rf", f"/homes/{home.name}",
+        timeout=60,
+    )
+
+
+def _remaining_profiles(home: Path, container: str | None) -> list[str]:
+    """Profiles still served by this pool, asked of the container when needed."""
+    try:
+        return [
+            path.name
+            for path in (home / "profiles").iterdir()
+            if safe_is_dir(path) and not path.name.startswith(PENDING_PREFIX)
+        ]
+    except OSError:
+        pass
+    if not container:
+        return []
+    try:
+        listing = docker("exec", container, "ls", "-1", "/opt/data/profiles", timeout=20)
+    except Exception:  # noqa: BLE001 - a dead container serves nothing
+        return []
+    return [
+        name.strip()
+        for name in str(listing).splitlines()
+        if name.strip() and not name.strip().startswith(PENDING_PREFIX)
+    ]
+
+
 def delete_assistant(root: Path, assistant_id: str) -> None:
     """Delete one profile; retire the pool container when it was the last one."""
     if not ASSISTANT_ID.fullmatch(assistant_id):
@@ -105,27 +172,35 @@ def delete_assistant(root: Path, assistant_id: str) -> None:
     if len(homes) > 1:
         raise ValueError("assistant_profile_ambiguous")
     home = homes[0]
-    container = _container_name(_compose_document(home))
+    container = _container_name(_compose_document(home)) or f"hermes-pool-{home.name}"
     profile = home / "profiles" / assistant_id
     pending = home / "profiles" / f"{PENDING_PREFIX}{assistant_id}"
     for path in (profile, pending):
-        if path.is_symlink() or (path.exists() and not path.is_dir()):
-            raise ValueError("invalid_assistant_profile")
-    if not profile.exists() and not pending.exists():
+        try:
+            if path.is_symlink() or (path.exists() and not path.is_dir()):
+                raise ValueError("invalid_assistant_profile")
+        except OSError:
+            continue  # owned by the container user: the container answers below
+    if not (
+        safe_is_dir(profile)
+        or safe_is_dir(pending)
+        or container_has_profile(container, assistant_id)
+    ):
         raise ValueError("assistant_profile_not_found")
 
     _park(container, assistant_id)
 
-    if profile.exists():
-        profile.rename(pending)
-    _remove_tree(pending)
+    try:
+        if profile.exists():
+            profile.rename(pending)
+        if pending.exists():
+            _remove_tree(pending)
+    except OSError:
+        # The host cannot touch this profile (container-owned 0700 directory):
+        # hand the removal to a throwaway root container.
+        _remove_as_root(home, assistant_id)
 
-    remaining = [
-        path
-        for path in (home / "profiles").iterdir()
-        if path.is_dir() and not path.name.startswith(PENDING_PREFIX)
-    ]
-    if remaining:
+    if _remaining_profiles(home, container):
         return
 
     # Last assistant of this pool: nothing left to serve.
@@ -135,10 +210,16 @@ def delete_assistant(root: Path, assistant_id: str) -> None:
         except Exception:  # noqa: BLE001 - already gone is fine
             pass
     compose = home / "compose.yml"
-    if compose.is_file() and not compose.is_symlink():
-        compose.unlink()
+    try:
+        if compose.is_file() and not compose.is_symlink():
+            compose.unlink()
+    except OSError:
+        pass
     if home != root:
-        _remove_tree(home)
+        try:
+            _remove_tree(home)
+        except OSError:
+            _remove_home_as_root(home)
 
 
 if __name__ == "__main__":

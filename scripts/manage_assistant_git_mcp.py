@@ -286,14 +286,59 @@ def mount_path(value):
     return Path(value).resolve(strict=True)
 
 
+def safe_is_dir(path):
+    """``path.is_dir()`` that reads "cannot look inside" as "not there".
+
+    A pool home belongs to the container user (0700), so a host-side ``stat``
+    raises ``PermissionError`` instead of answering. Probes must never abort an
+    operation: the container itself is asked when the filesystem cannot answer.
+    """
+    try:
+        return path.is_dir() and not path.is_symlink()
+    except OSError:
+        return False
+
+
+def pool_containers():
+    """``(container_name, pool_owner)`` for every pool container, running or not."""
+    try:
+        listing = docker(
+            "ps", "--all", "--filter", "label=com.myopenclaw.pool-owner",
+            "--format", '{{.Names}}|{{.Label "com.myopenclaw.pool-owner"}}',
+        )
+    except Exception:  # noqa: BLE001 - discovery must not fail the caller
+        return []
+    pairs = []
+    for line in str(listing).splitlines():
+        name, _, owner = line.partition("|")
+        if name.strip() and owner.strip():
+            pairs.append((name.strip(), owner.strip()))
+    return pairs
+
+
+def container_has_profile(container, assistant_id):
+    """Whether *container* holds this profile — the authority on the question."""
+    if not container:
+        return False
+    try:
+        docker("exec", container, "test", "-d", f"/opt/data/profiles/{assistant_id}", timeout=20)
+    except Exception:  # noqa: BLE001 - missing profile and dead container look alike
+        return False
+    return True
+
+
 def _pool_home(root, assistant_id):
     """Resolve the assistant's pool home (``root`` is the assistants root or a pool home)."""
     root = Path(root).resolve(strict=True)
-    if (root / "profiles" / assistant_id).is_dir():
+    if safe_is_dir(root / "profiles" / assistant_id):
         return root
-    for child in sorted(path for path in root.iterdir() if path.is_dir()):
-        if not child.name.startswith(".") and (child / "profiles" / assistant_id).is_dir():
+    for child in sorted(path for path in root.iterdir() if safe_is_dir(path)):
+        if not child.name.startswith(".") and safe_is_dir(child / "profiles" / assistant_id):
             return child
+    for container, owner in pool_containers():
+        candidate = root / owner
+        if safe_is_dir(candidate) and container_has_profile(container, assistant_id):
+            return candidate
     raise ValueError("assistant_profile_not_found")
 
 

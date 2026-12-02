@@ -124,3 +124,39 @@ def test_invalid_id_is_rejected(tmp_path, monkeypatch):
         assert str(error) == "invalid_assistant_id"
     else:
         raise AssertionError("expected ValueError")
+
+
+def test_falls_back_to_a_root_container_when_the_home_is_unreadable(tmp_path, monkeypatch):
+    """A pool home owned by the container user cannot be edited from the host."""
+    manager = load_manager(monkeypatch)
+    home = make_pool(tmp_path, profiles=("22222222",))
+    calls = []
+    removed = []
+
+    def fake_docker(*args, **kwargs):
+        calls.append(args)
+        return ""
+
+    def denied(path):
+        return False if path.name in {"profiles", "22222222"} else True
+
+    monkeypatch.setattr(manager, "docker", fake_docker)
+    monkeypatch.setattr(manager, "safe_is_dir", denied)
+    monkeypatch.setattr(manager, "pool_containers", lambda: [("hermes-pool-owner1", "owner1")])
+    monkeypatch.setattr(
+        manager,
+        "container_has_profile",
+        lambda container, pid: container == "hermes-pool-owner1" and pid == "22222222",
+    )
+    monkeypatch.setattr(
+        manager, "_remove_tree", lambda path: (_ for _ in ()).throw(PermissionError())
+    )
+    monkeypatch.setattr(manager, "_remove_as_root", lambda home_, pid: removed.append(pid))
+    monkeypatch.setattr(manager, "_remove_home_as_root", lambda home_: removed.append("home"))
+    monkeypatch.setattr(manager, "_remaining_profiles", lambda home_, container: [])
+
+    manager.delete_assistant(tmp_path, "22222222")
+
+    assert removed == ["22222222", "home"]
+    assert ("rm", "-f", "hermes-pool-owner1") in [call[:3] for call in calls]
+    assert not (home / "compose.yml").exists()
