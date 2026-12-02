@@ -20,6 +20,7 @@ import json
 import os
 import re
 import stat
+import subprocess
 import sys
 from contextlib import contextmanager
 from dataclasses import dataclass
@@ -231,6 +232,48 @@ def _used_client_ids(home: Path) -> set[str]:
     return found
 
 
+def _host_can_enter(home: Path) -> bool:
+    """Whether this account can traverse the pool home at all."""
+    try:
+        next(iter(home.iterdir()), None)
+        return True
+    except OSError:
+        return False
+
+
+def _share_pool_home(home: Path) -> None:
+    """Let both the container user and this group work in the pool home.
+
+    The image chowns ``/opt/data`` to its own user (uid 10000, mode 0700) when a
+    container starts, which locks the deployment account out. The first assistant
+    of a pool is written before that happens, so it works; every later one fails
+    with ``Permission denied`` on a healthy pool. Hand ownership to the container
+    user but keep the deployment group (gid 10000 on the host, the same account)
+    able to read and write, and set the setgid bit so files created by either
+    side stay group-accessible.
+
+    Requires the deployment account to be a member of gid 10000.
+    """
+    image = load_defaults()["container"]["image"]
+    script = (
+        "chown -R 10000:10000 /assistant-data && "
+        "chmod -R g+rwX /assistant-data && "
+        "find /assistant-data -type d -exec chmod g+s {} +"
+    )
+    subprocess.run(
+        [
+            "docker", "run", "--rm", "--pull", "never", "--network", "none",
+            "--user", "0",
+            "--mount", f"type=bind,source={home},target=/assistant-data",
+            "--entrypoint", "/bin/sh", image, "-c", script,
+        ],
+        stdout=subprocess.DEVNULL,
+        stderr=subprocess.DEVNULL,
+        timeout=90,
+        check=False,
+    )
+
+
 def materialize_profile(
     home: Path,
     credential: Credential,
@@ -279,6 +322,10 @@ def materialize_profile(
         home.mkdir(mode=0o700, parents=True, exist_ok=True)
     if not home.is_dir():
         raise BindError("pool home is missing")
+    if not _host_can_enter(home):
+        _share_pool_home(home)
+        if not _host_can_enter(home):
+            raise BindError("pool home is not writable by the deployment account")
 
     with _binding_lock(home):
         if profile.exists():
@@ -318,6 +365,8 @@ def materialize_profile(
             if staging.exists():
                 _remove_tree(staging)
             raise
+    # The container has to read what was just written as this account.
+    _share_pool_home(home)
     return {
         "assistant_id": profile_id,
         "profile": profile_id,
