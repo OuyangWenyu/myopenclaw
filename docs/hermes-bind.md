@@ -133,10 +133,17 @@ node scripts/feishu_register_app.mjs --pool-ready <容器名> --profile-id <id> 
 # 退出码：0 就绪 / 3 超时（输出 {"ok":false,"served":…,"platform":"retrying","reason":…}）
 ```
 
+删除一个助手就是删一个 profile（`scripts/delete_assistant.py`）：
+
+1. 先在池容器里 `hermes -p <id> gateway stop` 让它下线（容器停了也不阻塞删除）；
+2. 把 `profiles/<id>` 改名成 `.deleting-<id>` 再删（容器用户占有的目录用一次性 root 容器 chown 后清）；
+3. 只有当**这是池里最后一个** profile 时，才 `docker rm -f` 容器、删 `compose.yml`、删池 home（`root` 本身就是池 home 时保留它）。
+
+MCP 开关（`scripts/manage_assistant_git_mcp.py`）也按 profile 走：`profile_paths(<id>)`、`platforms["<id>:feishu"]` 判就绪、容器与挂载从池 compose 解析。**注意：池网关只在重启时重读配置，所以开/关一个 MCP 会重启整个池容器**（池里所有助手会重连一次）。
+
 还没有做的：
 
-1. 删除与 MCP：`delete_assistant.py` 仍是「删 home + 删容器」，要改成删 `profiles/<id>`（容器空了再删）；`manage_assistant_git_mcp.py` 里 `OWNER = /opt/data/profiles/owner` 与 `hermes-bind-<id>` 容器名要按 profile 参数化。
-2. 用户系统：寻址从 container 改成 `(container, profile)`，`assistant_creations` 增加 `container_id` / `profile`。
+1. 用户系统：寻址从 container 改成 `(container, profile)`，`assistant_creations` 增加 `container_id` / `profile`。
 
 ## 停和删
 

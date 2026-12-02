@@ -17,7 +17,7 @@ from pathlib import Path
 MARKER = "agent-user-system"
 HOST = "jupyterhub.waterism.com"
 PRIVATE_HOST = "10.48.0.81"
-OWNER = Path("/opt/data/profiles/owner")
+PROFILE_ROOT = Path("/opt/data/profiles")
 
 
 @dataclass(frozen=True)
@@ -48,9 +48,15 @@ SERVICES = {
 }
 
 
-def profile_paths():
-    config, env = OWNER / "config.yaml", OWNER / ".env"
-    if OWNER.resolve() != OWNER or config.is_symlink() or not config.is_file():
+def profile_paths(profile_id):
+    owner = PROFILE_ROOT / profile_id
+    config, env = owner / "config.yaml", owner / ".env"
+    if (
+        not re.fullmatch(r"[a-f0-9]{8}", profile_id)
+        or owner.resolve() != owner
+        or config.is_symlink()
+        or not config.is_file()
+    ):
         raise ValueError("invalid_owner_profile")
     if not env.exists() and not env.is_symlink():
         try:
@@ -135,14 +141,14 @@ def config_and_env(config_text, env_text, mode, key, service, ca_file=None, *, p
     return updated_config, updated_env
 
 
-def probe_tools(service):
+def probe_tools(service, profile_id):
     import logging
 
     from dotenv import load_dotenv
 
     logging.disable(logging.CRITICAL)
-    os.environ["HERMES_HOME"] = str(OWNER)
-    load_dotenv(OWNER / ".env", override=True)
+    os.environ["HERMES_HOME"] = str(PROFILE_ROOT / profile_id)
+    load_dotenv(PROFILE_ROOT / profile_id / ".env", override=True)
     sys.path.insert(0, "/opt/hermes")
     from tools.mcp_tool_discovery import discover_mcp_tools
     from tools.mcp_tool_handlers import _make_tool_handler
@@ -178,15 +184,15 @@ def probe_tools(service):
         shutdown_mcp_servers()
 
 
-def change_profile(mode, source, service_id, *, private=False):
+def change_profile(mode, source, service_id, *, private=False, profile_id):
     private = private or service_id == "dailyinfo"
-    config, env = profile_paths()
+    config, env = profile_paths(profile_id)
     key = sys.stdin.read(513) if mode == "enable" else ""
     old_config, old_env = config.read_text(encoding="utf-8"), env.read_text(encoding="utf-8")
     service = SERVICES[service_id]
     ca_file = None
     if service_id == "dailyinfo" and mode == "enable" and not private:
-        candidate = OWNER / "agent-user-dailyinfo-ca.pem"
+        candidate = PROFILE_ROOT / profile_id / "agent-user-dailyinfo-ca.pem"
         if candidate.is_symlink():
             raise ValueError("invalid_dailyinfo_ca_path")
         if candidate.is_file():
@@ -226,7 +232,7 @@ def change_profile(mode, source, service_id, *, private=False):
                 written.append((path, previous))
         if mode == "enable":
             subprocess.run(
-                [sys.executable, "-c", source, "probe", service_id],
+                [sys.executable, "-c", source, "probe", service_id, profile_id],
                 stdin=subprocess.DEVNULL,
                 stdout=subprocess.DEVNULL,
                 stderr=subprocess.DEVNULL,
@@ -239,23 +245,26 @@ def change_profile(mode, source, service_id, *, private=False):
         raise
 
 
-def owner_ready(started_at):
+def profile_ready(started_at, profile_id):
     from datetime import datetime
 
-    state_path = OWNER / "gateway_state.json"
+    # 池里没有 per-profile 状态文件：根 gateway_state.json 的
+    # platforms["<id>:feishu"] 才是这个助手自己的连接状态。
+    state_path = PROFILE_ROOT.parent / "gateway_state.json"
     started = datetime.fromisoformat(started_at.replace("Z", "+00:00")).timestamp()
     if state_path.stat().st_mtime < started:
-        raise ValueError("stale_owner_gateway_state")
+        raise ValueError("stale_gateway_state")
     state = json.loads(state_path.read_text(encoding="utf-8"))
-    if state.get("platforms", {}).get("feishu", {}).get("state") != "connected":
+    platform = (state.get("platforms") or {}).get(f"{profile_id}:feishu") or {}
+    if platform.get("state") != "connected":
         raise ValueError("owner_gateway_not_connected")
 
 
-def verify_removed(service):
+def verify_removed(service, profile_id):
     import yaml
     from dotenv import dotenv_values
 
-    config, env = profile_paths()
+    config, env = profile_paths(profile_id)
     servers = yaml.safe_load(config.read_text(encoding="utf-8")).get("mcp_servers") or {}
     if service.server in servers or service.key_name in dotenv_values(env, interpolate=False):
         raise ValueError("mcp_still_configured")
@@ -276,15 +285,46 @@ def mount_path(value):
     return Path(value).resolve(strict=True)
 
 
+def _pool_home(root, assistant_id):
+    """Resolve the assistant's pool home (``root`` is the assistants root or a pool home)."""
+    root = Path(root).resolve(strict=True)
+    if (root / "profiles" / assistant_id).is_dir():
+        return root
+    for child in sorted(path for path in root.iterdir() if path.is_dir()):
+        if not child.name.startswith(".") and (child / "profiles" / assistant_id).is_dir():
+            return child
+    raise ValueError("assistant_profile_not_found")
+
+
+def _pool_container(home):
+    """Container name from the pool's compose file (one service per pool)."""
+    import yaml
+
+    compose = home / "compose.yml"
+    if compose.is_symlink() or not compose.is_file():
+        return None
+    document = yaml.safe_load(compose.read_text(encoding="utf-8")) or {}
+    for name, service in (document.get("services") or {}).items():
+        if isinstance(service, dict) and service.get("container_name"):
+            return str(service["container_name"])
+        return name
+    return None
+
+
 def manage(root, assistant_id, mode, service_id="git-info"):
+    """Enable/disable one MCP service for one profile of a pool container.
+
+    Note: the pool gateway reloads its config only on restart, so this restarts
+    the **whole pool container** — every assistant served by it reconnects.
+    """
     if service_id not in SERVICES:
         raise ValueError("unknown_mcp_service")
     if mode not in {"enable", "disable"} or not re.fullmatch(r"[a-f0-9]{8}", assistant_id):
         raise ValueError("invalid_managed_request")
-    home = Path(root).resolve(strict=True) / assistant_id
-    if home.resolve(strict=True) != home:
-        raise ValueError("invalid_assistant_directory")
-    container = f"hermes-bind-{assistant_id}"
+    home = _pool_home(root, assistant_id)
+    container = _pool_container(home)
+    if not container:
+        raise ValueError("invalid_compose_document")
     container_id, mounts_text = docker(
         "inspect", "--format", "{{.Id}}|{{json .Mounts}}", container,
     ).split("|", 1)
@@ -296,37 +336,38 @@ def manage(root, assistant_id, mode, service_id="git-info"):
         or mount_path(mounts[0]["Source"]) != home
     ):
         raise ValueError("invalid_container_mount")
-    # Hermes owns its mounted home after startup, including under rootless Docker.
-    record = json.loads(docker(
+    # 池里没有 /opt/data/bind.json：助手的存在性由 profiles/<id>/SOUL.md 证明。
+    docker(
         "exec", "--user", "0", container_id, "python", "-c",
-        "from pathlib import Path; p=Path('/opt/data/bind.json'); "
-        "assert p.is_file() and not p.is_symlink(); print(p.read_text())",
-    ))
-    if record.get("agent_id") != assistant_id or record.get("container_name") != container:
-        raise ValueError("invalid_assistant_record")
+        "from pathlib import Path; p=Path('/opt/data/profiles/" + assistant_id
+        + "'); assert p.is_dir() and not p.is_symlink() and (p / 'SOUL.md').is_file()",
+    )
     source = Path(__file__).read_text(encoding="utf-8")
     editor = Path(__file__).with_name("ensure_hermes_mcp.py").read_text(encoding="utf-8")
     payload = json.dumps({
         "editor": editor,
         "source": source,
         "key": sys.stdin.read(513),
+        "profile_id": assistant_id,
         "private": os.environ.get("AGENT_ASSISTANT_MCP_PRIVATE") == "1",
     }).encode()
     docker("exec", "-i", container_id, "python", "-c", source, "apply", mode, service_id,
-           timeout=60, payload=payload)
+           assistant_id, timeout=60, payload=payload)
     docker("restart", "-t", "10", container_id, timeout=25)
     started = docker("inspect", "--format", "{{.State.StartedAt}}", container_id)
     deadline = time.monotonic() + 50
     while True:
         try:
-            docker("exec", container_id, "python", "-c", source, "ready", started, timeout=4)
+            docker("exec", container_id, "python", "-c", source, "ready", started,
+                   assistant_id, timeout=4)
             break
         except (subprocess.CalledProcessError, subprocess.TimeoutExpired):
             if time.monotonic() >= deadline:
                 raise
             time.sleep(1)
     check = "probe" if mode == "enable" else "verify-removed"
-    docker("exec", container_id, "python", "-c", source, check, service_id, timeout=45)
+    docker("exec", container_id, "python", "-c", source, check, service_id, assistant_id,
+           timeout=45)
 
 
 def main(args):
@@ -341,13 +382,16 @@ def main(args):
         sys.modules[editor.__name__] = editor
         exec(payload["editor"], editor.__dict__)
         sys.stdin = io.StringIO(payload["key"])
-        change_profile(args[1], payload["source"], args[2], private=payload.get("private") is True)
-    elif len(args) == 2 and args[0] == "probe":
-        probe_tools(SERVICES[args[1]])
-    elif len(args) == 2 and args[0] == "verify-removed":
-        verify_removed(SERVICES[args[1]])
+        change_profile(
+            args[1], payload["source"], args[2],
+            private=payload.get("private") is True, profile_id=payload["profile_id"],
+        )
+    elif len(args) == 3 and args[0] == "probe":
+        probe_tools(SERVICES[args[1]], args[2])
+    elif len(args) == 3 and args[0] == "verify-removed":
+        verify_removed(SERVICES[args[1]], args[2])
     elif args[0] == "ready":
-        owner_ready(args[1])
+        profile_ready(args[1], args[2])
     else:
         raise ValueError("invalid_managed_request")
 

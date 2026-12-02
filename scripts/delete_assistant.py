@@ -1,193 +1,144 @@
 #!/usr/bin/env python3
-"""Remove one managed Hermes assistant from its Docker host."""
+"""Remove one Hermes assistant (a profile) from its pool container.
 
-import json
+Layout: one container per owner serves every assistant as
+``profiles/<8hex>/``. Deleting an assistant therefore means: park its profile,
+remove that profile directory, and — only when it was the last one — retire the
+pool container and its compose file.
+
+``root`` is the assistants root (``<root>/<owner>/profiles/<id>``) or the pool
+home itself; the profile is looked up in both shapes.
+"""
+
 import re
 import shutil
-import stat
 import sys
 from pathlib import Path
 
 import yaml
 
-from bind_agent import load_defaults, shared_compose_lock, write_shared_compose
-from manage_assistant_git_mcp import docker, mount_path
+from bind_agent import load_defaults
+from manage_assistant_git_mcp import docker
+
+ASSISTANT_ID = re.compile(r"[a-f0-9]{8}")
+PENDING_PREFIX = ".deleting-"
 
 
-def _read_binding_record(binding_dir: Path) -> dict | None:
-    """Read ``bind.json`` from the host, or through a root container when the home is protected.
-
-    A rootless assistant home ends up owned by the container's Hermes user, so the
-    host caller cannot traverse the directory even though ``bind.json`` itself may
-    still be owned by it. Falling back to a throwaway root container keeps the
-    ownership check available without widening any permission bit.
-
-    Args:
-        binding_dir: Home (or half-renamed pending directory) to read from.
-
-    Returns:
-        The parsed record, or ``None`` when the file is absent.
-
-    Raises:
-        ValueError: The record would be a symlink.
-    """
-    record = binding_dir / "bind.json"
-    try:
-        info = record.lstat()
-    except FileNotFoundError:
-        return None
-    except OSError:
-        return _read_binding_in_container(binding_dir)
-    if stat.S_ISLNK(info.st_mode):
-        raise ValueError("invalid_assistant_record")
-    try:
-        return json.loads(record.read_text(encoding="utf-8"))
-    except FileNotFoundError:
-        return None
-    except OSError:
-        return _read_binding_in_container(binding_dir)
-
-
-def _read_binding_in_container(binding_dir: Path) -> dict:
-    """Read ``bind.json`` as root inside a temporary container.
-
-    The target container is not used: it may already be stopped or removed by the
-    time deletion runs, so a throwaway container over the same bind mount is the
-    only reader that always exists.
-
-    Args:
-        binding_dir: Directory to mount read-only at ``/assistant-data``.
-
-    Returns:
-        The parsed record.
-
-    Raises:
-        ValueError: The record exceeds the size cap.
-    """
-    image = load_defaults()["container"]["image"]
-    payload = docker(
-        "run", "--rm", "--pull=never", "--network", "none", "--user", "0",
-        "--mount", f"type=bind,source={binding_dir},target=/assistant-data,readonly",
-        "--entrypoint", "/bin/cat", image, "/assistant-data/bind.json",
-        timeout=35,
-    )
-    if len(payload) > 16384:
-        raise ValueError("invalid_assistant_record")
-    return json.loads(payload)
-
-
-def _read_shared_compose(root: Path, container_name: str) -> dict:
-    compose = root / "compose.yml"
-    if compose.is_symlink():
-        raise ValueError("invalid_compose_path")
-    document = yaml.safe_load(compose.read_text(encoding="utf-8")) if compose.exists() else {}
-    service = document.get("services", {}).get(container_name)
-    if service is not None and service.get("container_name") != container_name:
-        raise ValueError("invalid_compose_service")
-    return document
-
-
-def _clear_data(pending: Path) -> None:
-    for entry in pending.iterdir():
-        if entry.name == "bind.json":
+def _pool_homes(root: Path, assistant_id: str) -> list[Path]:
+    """Pool homes under ``root`` that hold this assistant's profile."""
+    if (root / "profiles" / assistant_id).is_dir():
+        return [root]
+    found: list[Path] = []
+    for child in sorted(path for path in root.iterdir() if path.is_dir()):
+        if child.name.startswith("."):
             continue
+        if (child / "profiles" / assistant_id).is_dir():
+            found.append(child)
+    return found
+
+
+def _compose_document(home: Path) -> dict:
+    compose = home / "compose.yml"
+    if compose.is_symlink() or not compose.is_file():
+        return {}
+    try:
+        return yaml.safe_load(compose.read_text(encoding="utf-8")) or {}
+    except yaml.YAMLError as error:
+        raise ValueError("invalid_compose_document") from error
+
+
+def _container_name(document: dict) -> str | None:
+    for name, service in (document.get("services") or {}).items():
+        if isinstance(service, dict) and service.get("container_name"):
+            return str(service["container_name"])
+        return name
+    return None
+
+
+def _park(container: str | None, assistant_id: str) -> None:
+    """Ask the pool gateway to stop serving this profile. Best effort."""
+    if not container:
+        return
+    try:
+        docker(
+            "exec", container, "hermes", "-p", assistant_id, "gateway", "stop", timeout=30
+        )
+    except Exception:  # noqa: BLE001 - a stopped pool must not block deletion
+        return
+
+
+def _clear_data(path: Path) -> None:
+    for entry in path.iterdir():
         if entry.is_dir() and not entry.is_symlink():
             shutil.rmtree(entry)
         else:
             entry.unlink()
 
 
-def _finish_cleanup(pending: Path) -> None:
+def _remove_tree(path: Path) -> None:
     try:
-        _clear_data(pending)
+        _clear_data(path)
     except PermissionError:
-        # A rootless container's Hermes UID can own directories the host caller cannot traverse.
+        # A rootless container's Hermes UID can own directories the host caller
+        # cannot traverse; hand the cleanup to a throwaway container as root.
         image = load_defaults()["container"]["image"]
         docker(
             "run", "--rm", "--pull=never", "--network", "none", "--user", "0",
-            "--mount", f"type=bind,source={pending},target=/assistant-data",
+            "--mount", f"type=bind,source={path},target=/assistant-data",
             "--entrypoint", "/usr/bin/find", image,
             "/assistant-data", "-type", "d", "-exec", "chown", "0:0", "--", "{}", "+",
             "-exec", "chmod", "u+rwx", "--", "{}", "+",
             timeout=35,
         )
-        _clear_data(pending)
-    (pending / "bind.json").unlink(missing_ok=True)
-    pending.rmdir()
+        _clear_data(path)
+    path.rmdir()
 
 
 def delete_assistant(root: Path, assistant_id: str) -> None:
-    if not re.fullmatch(r"[a-f0-9]{8}", assistant_id):
+    """Delete one profile; retire the pool container when it was the last one."""
+    if not ASSISTANT_ID.fullmatch(assistant_id):
         raise ValueError("invalid_assistant_id")
     root = root.resolve(strict=True)
-    home = root / assistant_id
-    pending = root / f".deleting-{assistant_id}"
-    name = f"hermes-bind-{assistant_id}"
-    for path in (home, pending):
-        if path.resolve() != path or path.is_symlink() or (path.exists() and not path.is_dir()):
-            raise ValueError("invalid_assistant_directory")
-    project = None
-    if home.exists() and pending.exists():
-        raise ValueError("invalid_assistant_record")
-    binding_dir = home if home.exists() else pending
-    record = binding_dir / "bind.json"
-    empty_pending = (
-        binding_dir == pending and pending.exists() and not record.exists()
-        and not any(pending.iterdir())
-    )
-    if binding_dir.exists() and not empty_pending:
-        binding = _read_binding_record(binding_dir)
-        if not binding:
-            raise ValueError("invalid_assistant_record")
-        if binding.get("agent_id") != assistant_id or binding.get("container_name") != name:
-            raise ValueError("invalid_assistant_record")
-        if creation_id := binding.get("creation_id"):
-            if not re.fullmatch(r"[a-f0-9]{32}", creation_id) or creation_id[:8] != assistant_id:
-                raise ValueError("invalid_managed_creation_id")
-            project = f"hermes-bind-{creation_id}"
+    homes = _pool_homes(root, assistant_id)
+    if not homes:
+        raise ValueError("assistant_profile_not_found")
+    if len(homes) > 1:
+        raise ValueError("assistant_profile_ambiguous")
+    home = homes[0]
+    container = _container_name(_compose_document(home))
+    profile = home / "profiles" / assistant_id
+    pending = home / "profiles" / f"{PENDING_PREFIX}{assistant_id}"
+    for path in (profile, pending):
+        if path.is_symlink() or (path.exists() and not path.is_dir()):
+            raise ValueError("invalid_assistant_profile")
+    if not profile.exists() and not pending.exists():
+        raise ValueError("assistant_profile_not_found")
 
-    if not project:
-        _read_shared_compose(root, name)
+    _park(container, assistant_id)
 
-    container_id = docker("container", "ls", "-aq", "--no-trunc", "--filter", f"name=^/{name}$")
-    if container_id:
-        if not home.is_dir() or not re.fullmatch(r"[a-f0-9]{64}", container_id):
-            raise ValueError("invalid_container")
-        container_name, data = docker(
-            "inspect", "--format", "{{.Name}}|{{json .Mounts}}", container_id,
-        ).split("|", 1)
-        [mount] = [item for item in json.loads(data) if item["Destination"] == "/opt/data"]
-        if container_name != f"/{name}" or mount["Type"] != "bind" or mount_path(mount["Source"]) != home:
-            raise ValueError("invalid_container_mount")
-        if project and docker(
-            "inspect", "--format", '{{index .Config.Labels "com.docker.compose.project"}}',
-            container_id,
-        ) != project:
-            raise ValueError("invalid_managed_container")
-        docker("rm", "-f", container_id, timeout=35)
+    if profile.exists():
+        profile.rename(pending)
+    _remove_tree(pending)
 
-    if project:
-        volumes = docker(
-            "volume", "ls", "-q", "--filter", f"label=com.docker.compose.project={project}"
-        ).splitlines()
-        for volume in volumes:
-            if not re.fullmatch(rf"{project}_[a-zA-Z0-9_-]+", volume):
-                raise ValueError("invalid_managed_volume")
-            docker("volume", "rm", volume, timeout=20)
+    remaining = [
+        path
+        for path in (home / "profiles").iterdir()
+        if path.is_dir() and not path.name.startswith(PENDING_PREFIX)
+    ]
+    if remaining:
+        return
 
-    if not project:
-        with shared_compose_lock(root):
-            document = _read_shared_compose(root, name)
-            services = document.get("services", {})
-            if name in services:
-                del services[name]
-                write_shared_compose(root, yaml.safe_dump(document, sort_keys=False))
-            if home.exists():
-                home.rename(pending)
-    elif home.exists():
-        home.rename(pending)
-    if pending.exists():
-        _finish_cleanup(pending)
+    # Last assistant of this pool: nothing left to serve.
+    if container:
+        try:
+            docker("rm", "-f", container, timeout=35)
+        except Exception:  # noqa: BLE001 - already gone is fine
+            pass
+    compose = home / "compose.yml"
+    if compose.is_file() and not compose.is_symlink():
+        compose.unlink()
+    if home != root:
+        _remove_tree(home)
 
 
 if __name__ == "__main__":

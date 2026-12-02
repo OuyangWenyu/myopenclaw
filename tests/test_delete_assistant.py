@@ -1,10 +1,12 @@
-"""Concurrency checks for deletion of legacy and isolated assistants."""
+"""Deletion of one pool profile — and of the pool itself when it was the last.
+
+``docker`` is monkeypatched, so these tests never touch a daemon; they only
+check the decisions: which profile directory goes, whether siblings survive,
+and when the container/compose/home are retired.
+"""
 
 import importlib
-import json
-from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
-from threading import Barrier
 
 import yaml
 
@@ -14,121 +16,111 @@ def load_manager(monkeypatch):
     return importlib.import_module("delete_assistant")
 
 
-def binding(root, assistant_id, *, creation_id=None):
-    home = root / assistant_id
-    home.mkdir()
-    name = f"hermes-bind-{assistant_id}"
-    data = {"agent_id": assistant_id, "container_name": name}
-    if creation_id:
-        data["creation_id"] = creation_id
-    (home / "bind.json").write_text(json.dumps(data), encoding="utf-8")
-    return name
+def make_pool(tmp_path: Path, owner: str = "owner1", profiles=("11111111",)) -> Path:
+    home = tmp_path / owner
+    (home / "profiles").mkdir(parents=True)
+    for profile_id in profiles:
+        profile = home / "profiles" / profile_id
+        profile.mkdir()
+        (profile / "config.yaml").write_text("memory: {}\n", encoding="utf-8")
+        (profile / "gateway_state.json").write_text("{}", encoding="utf-8")
+    (home / "compose.yml").write_text(
+        yaml.safe_dump(
+            {"services": {f"hermes-pool-{owner}": {"container_name": f"hermes-pool-{owner}"}}}
+        ),
+        encoding="utf-8",
+    )
+    return home
 
 
-def test_concurrent_legacy_deletions_keep_both_compose_updates(tmp_path, monkeypatch):
+def names(home: Path) -> list[str]:
+    return sorted(path.name for path in (home / "profiles").iterdir())
+
+
+def test_deletes_one_profile_and_keeps_the_pool(tmp_path, monkeypatch):
     manager = load_manager(monkeypatch)
-    first, second = ("1" * 8, "2" * 8)
-    names = [binding(tmp_path, assistant_id) for assistant_id in (first, second, "3" * 8)]
-    compose = tmp_path / "compose.yml"
-    services = {name: {"container_name": name} for name in names}
-    compose.write_text(yaml.safe_dump({"services": services}), encoding="utf-8")
-    both_started = Barrier(2)
-
-    def docker(*args, **_kwargs):
-        assert args[:2] == ("container", "ls")
-        both_started.wait(5)
-        return ""
-
-    monkeypatch.setattr(manager, "docker", docker)
-    with ThreadPoolExecutor(2) as pool:
-        list(pool.map(lambda assistant_id: manager.delete_assistant(tmp_path, assistant_id),
-                      (first, second)))
-
-    assert yaml.safe_load(compose.read_text(encoding="utf-8"))["services"] == {
-        names[-1]: services[names[-1]],
-    }
-    assert [path.name for path in tmp_path.iterdir() if path.is_dir()] == ["3" * 8]
-
-
-def test_isolated_deletion_does_not_read_legacy_compose(tmp_path, monkeypatch):
-    manager = load_manager(monkeypatch)
-    task_id = "a" * 32
-    binding(tmp_path, task_id[:8], creation_id=task_id)
-    compose = tmp_path / "compose.yml"
-    compose.write_text("malformed: [", encoding="utf-8")
-    monkeypatch.setattr(manager, "docker", lambda *a, **kw: "")
-
-    manager.delete_assistant(tmp_path, task_id[:8])
-
-    assert not (tmp_path / task_id[:8]).exists()
-    assert compose.read_text(encoding="utf-8") == "malformed: ["
-
-
-
-def test_permission_recovery_keeps_binding_until_cleanup(tmp_path, monkeypatch):
-    manager = load_manager(monkeypatch)
-    assistant_id = "c" * 8
-    binding(tmp_path, assistant_id)
-    home = tmp_path / assistant_id
-    (home / "protected").mkdir()
-    pending = tmp_path / f".deleting-{assistant_id}"
-    native_remove = manager.shutil.rmtree
-    repaired = False
-
-    def remove(path):
-        if not repaired:
-            raise PermissionError("rootless directory")
-        native_remove(path)
-
-    def docker(*args, **kwargs):
-        nonlocal repaired
-        if args[:2] == ("container", "ls"):
-            return ""
-        assert args[:2] == ("run", "--rm")
-        assert f"type=bind,source={pending},target=/assistant-data" in args
-        assert (pending / "bind.json").is_file()
-        repaired = True
-        return ""
-
-    monkeypatch.setattr(manager.shutil, "rmtree", remove)
-    monkeypatch.setattr(manager, "docker", docker)
-    monkeypatch.setattr(manager, "load_defaults", lambda: {"container": {"image": "hermes-test"}}, raising=False)
-
-    manager.delete_assistant(tmp_path, assistant_id)
-
-    assert repaired and not pending.exists()
-
-
-def test_protected_home_is_read_through_a_root_container(tmp_path, monkeypatch):
-    manager = load_manager(monkeypatch)
-    assistant_id = "d" * 8
-    name = binding(tmp_path, assistant_id)
-    home = tmp_path / assistant_id
-    protected = home / "bind.json"
-    native_lstat = Path.lstat
-
-    def lstat(self):
-        if self == protected:
-            raise PermissionError("rootless hermes home")
-        return native_lstat(self)
-
-    payload = json.dumps({"agent_id": assistant_id, "container_name": name})
+    home = make_pool(tmp_path, profiles=("11111111", "22222222"))
     calls = []
+    monkeypatch.setattr(manager, "docker", lambda *args, **kw: calls.append(args) or "")
 
-    def docker(*args, **_kwargs):
-        calls.append(args)
-        if args[:2] == ("container", "ls"):
-            return ""
-        assert args[:2] == ("run", "--rm")
-        assert f"type=bind,source={home},target=/assistant-data,readonly" in args
-        assert args[-1] == "/assistant-data/bind.json"
-        return payload
+    manager.delete_assistant(tmp_path, "11111111")
 
-    monkeypatch.setattr(Path, "lstat", lstat)
-    monkeypatch.setattr(manager, "docker", docker)
-    monkeypatch.setattr(manager, "load_defaults", lambda: {"container": {"image": "hermes-test"}}, raising=False)
+    # 先 park 再删：hermes -p <id> gateway stop
+    assert calls[0][:3] == ("exec", "hermes-pool-owner1", "hermes")
+    assert calls[0][3:6] == ("-p", "11111111", "gateway")
+    assert names(home) == ["22222222"]
+    assert (home / "compose.yml").exists()
+    assert not any(call[0] == "rm" for call in calls)
 
-    manager.delete_assistant(tmp_path, assistant_id)
 
-    assert [args[:2] for args in calls] == [("run", "--rm"), ("container", "ls")]
+def test_last_profile_retires_the_pool(tmp_path, monkeypatch):
+    manager = load_manager(monkeypatch)
+    home = make_pool(tmp_path)
+    calls = []
+    monkeypatch.setattr(manager, "docker", lambda *args, **kw: calls.append(args) or "")
+
+    manager.delete_assistant(tmp_path, "11111111")
+
+    assert ("rm", "-f", "hermes-pool-owner1") in calls
     assert not home.exists()
+
+
+def test_accepts_the_pool_home_as_root(tmp_path, monkeypatch):
+    manager = load_manager(monkeypatch)
+    home = make_pool(tmp_path, profiles=("11111111", "22222222"))
+    monkeypatch.setattr(manager, "docker", lambda *args, **kw: "")
+
+    manager.delete_assistant(home, "11111111")
+
+    assert names(home) == ["22222222"]
+
+
+def test_last_profile_keeps_a_caller_owned_root(tmp_path, monkeypatch):
+    """When ``root`` *is* the pool home the caller owns it; do not delete it."""
+    manager = load_manager(monkeypatch)
+    home = make_pool(tmp_path)
+    monkeypatch.setattr(manager, "docker", lambda *args, **kw: "")
+
+    manager.delete_assistant(home, "11111111")
+
+    assert home.is_dir()
+    assert (home / "profiles").is_dir()
+    assert not (home / "compose.yml").exists()
+
+
+def test_a_stopped_pool_does_not_block_deletion(tmp_path, monkeypatch):
+    manager = load_manager(monkeypatch)
+    home = make_pool(tmp_path, profiles=("11111111", "22222222"))
+
+    def failing(*args, **kw):
+        raise RuntimeError("container is not running")
+
+    monkeypatch.setattr(manager, "docker", failing)
+    manager.delete_assistant(tmp_path, "11111111")
+    assert names(home) == ["22222222"]
+
+
+def test_unknown_profile_is_rejected(tmp_path, monkeypatch):
+    manager = load_manager(monkeypatch)
+    make_pool(tmp_path)
+    monkeypatch.setattr(manager, "docker", lambda *args, **kw: "")
+
+    try:
+        manager.delete_assistant(tmp_path, "99999999")
+    except ValueError as error:
+        assert str(error) == "assistant_profile_not_found"
+    else:
+        raise AssertionError("expected ValueError")
+
+
+def test_invalid_id_is_rejected(tmp_path, monkeypatch):
+    manager = load_manager(monkeypatch)
+    make_pool(tmp_path)
+    monkeypatch.setattr(manager, "docker", lambda *args, **kw: "")
+
+    try:
+        manager.delete_assistant(tmp_path, "OWNER")
+    except ValueError as error:
+        assert str(error) == "invalid_assistant_id"
+    else:
+        raise AssertionError("expected ValueError")
