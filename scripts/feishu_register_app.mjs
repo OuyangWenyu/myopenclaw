@@ -724,7 +724,7 @@ async function scan() {
     }
     process.stdout.write(
       `${JSON.stringify({
-        agent_id: record.agent_id,
+        agent_id: record.assistant_id ?? record.agent_id,
         container_name: record.container_name,
         compose_file: record.compose_file,
         created: record.created,
@@ -840,7 +840,10 @@ async function managedScan({ isolated = false } = {}) {
     });
     if (!connection.ok || launchRemaining() <= 0) throw new Error("connection_unverified");
     stage = "persist";
-    emit({ event: "ready", assistant_id: record.agent_id });
+    // The pool binder names this field ``assistant_id`` (``profile`` is the same
+    // value); layout A used ``agent_id``. Emitting neither made the host reject
+    // the ready event, so the creation failed with the container already healthy.
+    emit({ event: "ready", assistant_id: record.assistant_id ?? record.agent_id });
     if ((await lines.next()).value !== "commit") throw new Error("ownership_not_saved");
   } catch (error) {
     if (record?.created && !isolated) {
