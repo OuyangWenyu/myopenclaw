@@ -646,3 +646,115 @@ def _apply_credential(
         text=True,
         check=False,
     )
+
+
+# ── Layout C: one container, one home, many profiles, one multiplex gateway ──
+
+
+def test_pool_profile_keeps_everything_under_profiles(tmp_path: Path) -> None:
+    """One assistant = one profile; nothing of it lands in the home root."""
+    bind_agent = _load()
+    record = bind_agent.materialize_profile(
+        tmp_path,
+        _credential(),
+        model_env={"DEEPSEEK_API_KEY": "sk-test", "GLM_API_KEY": "glm-test"},
+        profile_id="aabbccdd",
+        create_home=True,
+    )
+
+    profile = tmp_path / "profiles" / "aabbccdd"
+    assert record["profile"] == "aabbccdd"
+    assert record["profile_dir"] == str(profile)
+    for name in (".env", "SOUL.md", "config.yaml", "gateway_state.json"):
+        assert (profile / name).is_file(), name
+
+    # 容器级文件对所有 profile 可见，助手自己的东西一个都不许落在根上
+    assert not (tmp_path / ".env").exists()
+    assert not (tmp_path / "config.yaml").exists()
+    assert not (tmp_path / "bind.json").exists()
+
+    config = yaml.safe_load((profile / "config.yaml").read_text(encoding="utf-8"))
+    # 池里由 host 的多路复用网关服务，profile 自己不许 standalone（那是 #96 的冲突源）
+    assert "gateway" not in config
+    assert config["_config_version"] == 52
+    assert config["memory"]["provider"] == "builtin"
+    assert config["platforms"]["api_server"]["enabled"] is False
+
+    env_path = profile / ".env"
+    env_text = env_path.read_text(encoding="utf-8")
+    assert "FEISHU_APP_ID=cli_test" in env_text
+    assert "FEISHU_APP_SECRET=secret-value" in env_text
+    assert "DEEPSEEK_API_KEY=sk-test" in env_text
+    # defaults.yaml 里写的是 owner（布局 A），池里必须跟着 profile 名走
+    assert "HERMES_PROFILE=aabbccdd" in env_text
+    if os.name != "nt":
+        # Windows 的 chmod 只切只读位，POSIX 权限只能在类 Unix 上验证
+        assert stat.S_IMODE(env_path.stat().st_mode) == 0o600
+
+    state = json.loads((profile / "gateway_state.json").read_text(encoding="utf-8"))
+    # container_boot 只 fold desired_state=running 的 profile
+    assert state["desired_state"] == "running"
+    assert (profile / "SOUL.md").read_text(encoding="utf-8").strip()
+
+
+def test_pool_profile_refuses_duplicates_and_one_app_twice(tmp_path: Path) -> None:
+    """Two profiles may not share an id, nor poll the same Feishu app."""
+    bind_agent = _load()
+    model_env = {"DEEPSEEK_API_KEY": "sk-test"}
+    bind_agent.materialize_profile(
+        tmp_path, _credential(), model_env=model_env, profile_id="aabbccdd", create_home=True
+    )
+
+    with pytest.raises(bind_agent.BindError, match="already exists"):
+        bind_agent.materialize_profile(
+            tmp_path, _credential(client_id="cli_other"), model_env=model_env, profile_id="aabbccdd"
+        )
+    with pytest.raises(bind_agent.BindError, match="Feishu app already belongs"):
+        bind_agent.materialize_profile(
+            tmp_path, _credential(), model_env=model_env, profile_id="11223344"
+        )
+
+    profiles = [path.name for path in (tmp_path / "profiles").iterdir() if path.is_dir()]
+    assert profiles == ["aabbccdd"]
+
+
+def test_pool_profile_rejects_a_bad_id_and_a_missing_home(tmp_path: Path) -> None:
+    """Ids are 8 hex chars; a pool home must exist before a profile is added."""
+    bind_agent = _load()
+    with pytest.raises(bind_agent.BindError, match="invalid assistant id"):
+        bind_agent.materialize_profile(tmp_path, _credential(), profile_id="owner")
+    with pytest.raises(bind_agent.BindError, match="pool home is missing"):
+        bind_agent.materialize_profile(
+            tmp_path / "absent", _credential(), profile_id="aabbccdd"
+        )
+
+
+def test_pool_compose_runs_one_multiplex_gateway(tmp_path: Path) -> None:
+    """One service, one root gateway, no container-level credentials."""
+    bind_agent = _load()
+    owner_id = "0" * 32
+    document = yaml.safe_load(
+        bind_agent.pool_compose_document(
+            tmp_path, bind_agent.load_defaults(), owner_id=owner_id, memory="4g"
+        )
+    )
+
+    assert document["name"] == f"hermes-pool-{owner_id}"
+    (service,) = document["services"].values()
+    # --replace：重启后根网关接管整个 home，把它服务的所有 bot 一起连回来
+    assert service["command"] == "gateway run --replace"
+    # 凭据按 profile 放；容器级 env_file 会让 root 网关抢走某个助手 app_id
+    assert "env_file" not in service
+    assert "HERMES_PROFILE" not in service["environment"]
+    assert service["volumes"][0] == f"{tmp_path}:/opt/data"
+    assert service["deploy"]["resources"]["limits"]["memory"] == "4g"
+    assert service["logging"]["driver"] == "local"
+    assert service["labels"]["com.myopenclaw.pool-owner"] == owner_id
+
+
+def test_layout_c_template_has_no_standalone_optin() -> None:
+    """Layout A keeps standalone; layout C must not, it is served by the host."""
+    bind_agent = _load()
+    assert "standalone: true" in bind_agent.PROFILE_CONFIG
+    assert "standalone" not in bind_agent.PROFILE_CONFIG_POOL
+

@@ -29,12 +29,18 @@ import yaml
 REPO_ROOT = Path(__file__).resolve().parent.parent
 DEFAULTS_PATH = REPO_ROOT / "agents" / "hermes-bind" / "defaults.yaml"
 
-PROFILE_CONFIG = """\
+# 形态 A（一助手一容器）：容器里只有一个 profile，它自己起网关，必须 standalone。
+_STANDALONE_PROFILE_HEADER = """\
 # v0.23 起「一个 profile 一个网关」是 opt-in：不加 gateway.standalone，
 # `gateway run --profile owner` 会与 root 槽抢同一个飞书 app_id，抢不到就退出（#96）。
 # 扫码助手是独立数据目录、独立飞书应用，必须 standalone。
 gateway:
   standalone: true
+"""
+
+# 形态 C（一容器多助手）共用的配置主体：不写 gateway.standalone，
+# 由容器里的 multiplex 根网关统一服务所有 profile。
+_PROFILE_CONFIG_BODY = """\
 # v0.23 的当前配置版本。缺这一行时 Hermes 把配置判成旧格式并拒绝迁移，同样退出。
 # 升级 base 镜像时要跟着调（`hermes config get _config_version`）。
 _config_version: 52
@@ -61,6 +67,13 @@ memory:
   # builtin = 记忆只落在本 profile 的数据目录，不进 TDAI 共享记忆。
   provider: builtin
 """
+
+# 形态 A 的完整模板：与迁移前的字节保持一致，避免动到已在跑的助手。
+PROFILE_CONFIG = _STANDALONE_PROFILE_HEADER + _PROFILE_CONFIG_BODY
+
+# 形态 C 的模板：同一容器里多个 profile 共用 root 网关，
+# 谁都不许 standalone（否则又变成「一个 profile 一个网关」，正是 #96 的冲突源）。
+PROFILE_CONFIG_POOL = _PROFILE_CONFIG_BODY
 
 
 class BindError(Exception):
@@ -321,13 +334,26 @@ def _write_profile(home: Path) -> None:
     (home / "config.yaml").write_bytes(config.read_bytes())
 
 
-def _write_env(
-    home: Path,
+def _env_lines(
     credential: Credential,
     open_id: str,
     defaults: dict,
     model_env: Mapping[str, str] | None,
-) -> None:
+) -> list[str]:
+    """Render the ``KEY=value`` dotenv lines for one assistant.
+
+    Args:
+        credential: App id/secret and the scanning user's open_id.
+        open_id: The only allowed DM sender.
+        defaults: Parsed ``agents/hermes-bind/defaults.yaml``.
+        model_env: Source for the model keys; defaults to the process environment.
+
+    Returns:
+        One ``KEY=value`` string per key in ``container.env_keys``.
+
+    Raises:
+        BindError: A value would break the dotenv format.
+    """
     source = os.environ if model_env is None else model_env
     fixed = defaults["container"]["fixed_env"]
     lines: list[str] = []
@@ -345,6 +371,17 @@ def _write_env(
         if "\n" in value or "\r" in value:
             raise BindError(f"{key} contains a newline")
         lines.append(f"{key}={value}")
+    return lines
+
+
+def _write_env(
+    home: Path,
+    credential: Credential,
+    open_id: str,
+    defaults: dict,
+    model_env: Mapping[str, str] | None,
+) -> None:
+    lines = _env_lines(credential, open_id, defaults, model_env)
     env_path = home / ".env"
     # 飞书凭据写进 **profile 目录**，不写容器级 .env。
     # 容器级 env 对所有 profile 可见，root/default 网关会拿它去连同一个飞书应用，
@@ -363,6 +400,146 @@ def _write_env(
         profile_env.parent.mkdir(parents=True, exist_ok=True)
         profile_env.write_text("\n".join(platform_lines) + "\n", encoding="utf-8")
         profile_env.chmod(stat.S_IRUSR | stat.S_IWUSR)
+
+
+POOL_PROFILE_PATTERN = re.compile(r"[a-f0-9]{8}")
+
+# Hermes 靠 ``profiles/<p>/SOUL.md`` 判断"这是一个真 profile"
+# （container_boot._named_profile_dirs）。缺了它，pool 里的助手开机不会被
+# fold 进根网关，表现是"建了但永远不上线"。首启后 Hermes 会按自己的模板改写。
+PROFILE_SOUL = """\
+# SOUL
+
+你是本助手的唯一主人使用的聊天助手。
+"""
+
+
+def _set_env_line(lines: list[str], key: str, value: str) -> list[str]:
+    """Return *lines* with ``KEY=value`` set, replacing an existing entry."""
+    kept = [line for line in lines if line.split("=", 1)[0].strip() != key]
+    kept.append(f"{key}={value}")
+    return kept
+
+
+def pool_profile_dir(home: Path, profile_id: str) -> Path:
+    """Return the profile directory of one assistant inside a pool home."""
+    if not POOL_PROFILE_PATTERN.fullmatch(profile_id):
+        raise BindError("invalid assistant id")
+    return home / "profiles" / profile_id
+
+
+def _used_client_ids(home: Path) -> set[str]:
+    """Best-effort scan of the pool's existing profiles for their Feishu app ids.
+
+    Files under ``profiles/`` may already be owned by the container user (0700),
+    so an unreadable profile is skipped instead of failing the whole bind.
+    """
+    found: set[str] = set()
+    root = home / "profiles"
+    if not root.is_dir():
+        return found
+    for child in sorted(path for path in root.iterdir() if path.is_dir()):
+        try:
+            text = (child / ".env").read_text(encoding="utf-8")
+        except (OSError, UnicodeDecodeError):
+            continue
+        for line in text.splitlines():
+            name, _, value = line.partition("=")
+            if name.strip() == "FEISHU_APP_ID" and value.strip():
+                found.add(value.strip().strip('"').strip("'"))
+    return found
+
+
+def materialize_profile(
+    home: Path,
+    credential: Credential,
+    model_env: Mapping[str, str] | None = None,
+    *,
+    profile_id: str,
+    create_home: bool = False,
+) -> dict[str, object]:
+    """Add one assistant as a profile of a shared (pool) home — layout C.
+
+    Layout written under ``home``::
+
+        profiles/<id>/config.yaml        model / memory / tts (no gateway.standalone)
+        profiles/<id>/.env               this assistant's Feishu app, model and MCP keys
+        profiles/<id>/SOUL.md            the profile marker the image looks for
+        profiles/<id>/gateway_state.json desired_state=running
+
+    Unlike :func:`materialize`, nothing is written to the home root and no
+    container is created: one container hosts every profile of one owner and a
+    single root gateway serves them all.
+
+    Args:
+        home: Pool home; one container mounts it at ``/opt/data``.
+        credential: App id/secret and the scanning user's open_id.
+        model_env: Source for the model keys. Defaults to the process environment.
+        profile_id: 8 lowercase hex chars; the profile name and assistant id.
+        create_home: Create the pool home when it does not exist yet.
+
+    Returns:
+        A record naming the assistant, its profile, and the pool home.
+
+    Raises:
+        BindError: Empty open_id, invalid id, duplicated profile, a pool home
+            that is missing (and ``create_home`` is false), or a Feishu app id
+            already used by another profile in this pool.
+    """
+    open_id = credential.open_id.strip()
+    if not open_id:
+        raise BindError("open_id is required; refusing to start a pairing-mode gateway")
+    profile = pool_profile_dir(home, profile_id)
+    if create_home:
+        home.mkdir(mode=0o700, parents=True, exist_ok=True)
+    if not home.is_dir():
+        raise BindError("pool home is missing")
+
+    with _binding_lock(home):
+        if profile.exists():
+            raise BindError("assistant profile already exists")
+        staging = profile.parent / f".{profile_id}.tmp"
+        if staging.exists():
+            raise BindError("assistant profile is being prepared")
+        # One Feishu app must belong to exactly one profile in this container:
+        # two profiles polling the same app would double-bind its events.
+        if credential.client_id and credential.client_id in _used_client_ids(home):
+            raise BindError("Feishu app already belongs to an assistant")
+        staging.mkdir(parents=True, mode=0o700)
+        try:
+            config = staging / "config.yaml"
+            config.write_text(PROFILE_CONFIG_POOL, encoding="utf-8")
+            _install_voice_capability(config)
+            env_path = staging / ".env"
+            env_lines = _set_env_line(
+                _env_lines(credential, open_id, load_defaults(), model_env),
+                # defaults.yaml pins HERMES_PROFILE=owner for layout A. In a pool
+                # the profile name is the assistant id, so the identity env must
+                # follow it instead of claiming to be "owner".
+                "HERMES_PROFILE",
+                profile_id,
+            )
+            env_path.write_text("\n".join(env_lines) + "\n", encoding="utf-8")
+            env_path.chmod(stat.S_IRUSR | stat.S_IWUSR)
+            (staging / "SOUL.md").write_text(PROFILE_SOUL, encoding="utf-8")
+            _write_json_atomic(
+                staging / "gateway_state.json",
+                # desired_state=running is what container_boot folds into the
+                # root slot; gateway_state says "last known runtime state".
+                {"desired_state": "running", "gateway_state": "running"},
+            )
+            staging.rename(profile)
+        except Exception:
+            if staging.exists():
+                _remove_tree(staging)
+            raise
+    return {
+        "assistant_id": profile_id,
+        "profile": profile_id,
+        "home": str(home),
+        "profile_dir": str(profile),
+        "created": True,
+    }
 
 
 def _find_client(root: Path, client_id: str) -> tuple[Path, dict] | None:
@@ -555,6 +732,108 @@ def _compose_document(agents, defaults, *, project: str) -> str:
     return yaml.safe_dump(document, sort_keys=False)
 
 
+POOL_OWNER_PATTERN = re.compile(r"[a-zA-Z0-9_-]{1,40}")
+
+
+def pool_compose_document(
+    home: Path,
+    defaults: dict,
+    *,
+    owner_id: str,
+    memory: str | None = None,
+    cpus: str | None = None,
+) -> str:
+    """Render the Compose document of one pool container (layout C).
+
+    One service, one container, one **root multiplex gateway**: every assistant
+    lives as a profile under ``home`` and the gateway serves them all.
+
+    Deliberate omissions, each load-bearing:
+
+    * no ``env_file`` — credentials stay in ``profiles/<id>/.env``. A
+      container-level env is visible to every profile, and a root gateway that
+      sees an app id connects to it and locks the owning profile out
+      (``feishu_app_lock``).
+    * no ``HERMES_PROFILE`` — the wrapper then keeps the root slot (``default``)
+      and the named slots are folded into it by ``container_boot``.
+    * ``gateway run --replace`` — the root gateway takes over the home and
+      reconnects every bot of this container after a restart.
+
+    Args:
+        home: Pool home mounted at ``/opt/data``.
+        defaults: Parsed ``agents/hermes-bind/defaults.yaml``.
+        owner_id: Owner this container belongs to; also its label value.
+        memory: Override for the container memory limit.
+        cpus: Override for the container CPU limit.
+
+    Returns:
+        The Compose document as YAML text.
+
+    Raises:
+        BindError: ``owner_id`` is not a safe compose identifier.
+    """
+    if not POOL_OWNER_PATTERN.fullmatch(owner_id):
+        raise BindError("invalid pool owner id")
+    network = defaults["container"]["network"]
+    service = f"hermes-pool-{owner_id}"
+    document = {
+        "name": service,
+        "services": {
+            service: {
+                "image": defaults["container"]["image"],
+                "container_name": service,
+                "restart": "unless-stopped",
+                "command": "gateway run --replace",
+                "environment": {
+                    "TZ": str(defaults["container"]["fixed_env"].get("TZ", "Asia/Shanghai")),
+                },
+                "volumes": [
+                    f"{home}:/opt/data",
+                    "email-config-none:/opt/data/.config/himalaya",
+                    "email-tokens-none:/opt/data/.config/ortie",
+                ],
+                "deploy": {
+                    "resources": {
+                        "limits": {
+                            "memory": memory or defaults["container"]["memory"],
+                            "cpus": str(cpus or defaults["container"]["cpus"]),
+                        }
+                    }
+                },
+                "logging": {
+                    "driver": "local",
+                    "options": {"max-size": "10m", "max-file": "3"},
+                },
+                "labels": {"com.myopenclaw.pool-owner": owner_id},
+                "networks": [network],
+            }
+        },
+        "networks": {
+            network: {
+                "external": True,
+                "name": defaults["container"]["network_name"],
+            }
+        },
+        "volumes": {"email-config-none": None, "email-tokens-none": None},
+    }
+    return yaml.safe_dump(document, sort_keys=False)
+
+
+def write_pool_compose(
+    home: Path,
+    defaults: dict,
+    *,
+    owner_id: str,
+    memory: str | None = None,
+    cpus: str | None = None,
+) -> str:
+    """Write ``<home>/compose.yml`` for a pool container and return its text."""
+    text = pool_compose_document(home, defaults, owner_id=owner_id, memory=memory, cpus=cpus)
+    home.mkdir(parents=True, exist_ok=True)
+    (home / "compose.yml").write_text(text, encoding="utf-8")
+    return text
+
+
 def _remove_tree(path: Path) -> None:
     for child in sorted(path.rglob("*"), reverse=True):
         if child.is_file() or child.is_symlink():
@@ -738,6 +1017,26 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--creation-id", help="Task ID for an isolated managed assistant")
     parser.add_argument("--reason", default="", help="Failure reason for --mark-failed")
     parser.add_argument("--env-file", help="Dotenv file with the two model keys")
+    parser.add_argument(
+        "--materialize-profile",
+        action="store_true",
+        help="Layout C: add one assistant profile into a shared pool home",
+    )
+    parser.add_argument("--profile-id", help="8-hex assistant id used as the profile name")
+    parser.add_argument(
+        "--create-pool-home", action="store_true", help="Create --root when missing"
+    )
+    parser.add_argument(
+        "--pool-compose",
+        action="store_true",
+        help="Layout C: render the compose document of one pool container",
+    )
+    parser.add_argument("--owner-id", help="Owner id for --pool-compose")
+    parser.add_argument("--pool-memory", help="Override the pool container memory limit")
+    parser.add_argument("--pool-cpus", help="Override the pool container CPU limit")
+    parser.add_argument(
+        "--write", action="store_true", help="Write --pool-compose output to <root>/compose.yml"
+    )
     args = parser.parse_args(argv)
     try:
         if args.print_register_options:
@@ -748,6 +1047,40 @@ def main(argv: list[str] | None = None) -> int:
                 parser.error("--mark-failed requires --root and --agent-id")
             record = mark_failed(Path(args.root), args.agent_id, args.reason)
             print(json.dumps({"agent_id": record["agent_id"], "status": record["status"]}))
+            return 0
+        if args.materialize_profile:
+            if not args.root or not args.profile_id or not args.env_file:
+                parser.error("--materialize-profile requires --root, --profile-id and --env-file")
+            payload = json.load(sys.stdin)
+            record = materialize_profile(
+                Path(args.root),
+                Credential(
+                    client_id=str(payload.get("client_id", "")),
+                    client_secret=str(payload.get("client_secret", "")),
+                    open_id=str(payload.get("open_id", "")),
+                    tenant_brand=str(payload.get("tenant_brand") or "feishu"),
+                ),
+                load_model_env(Path(args.env_file)),
+                profile_id=args.profile_id,
+                create_home=args.create_pool_home,
+            )
+            json.dump(record, sys.stdout)
+            sys.stdout.write("\n")
+            return 0
+        if args.pool_compose:
+            if not args.root or not args.owner_id:
+                parser.error("--pool-compose requires --root and --owner-id")
+            defaults = load_defaults()
+            limits = {"memory": args.pool_memory, "cpus": args.pool_cpus}
+            if args.write:
+                text = write_pool_compose(
+                    Path(args.root), defaults, owner_id=args.owner_id, **limits
+                )
+            else:
+                text = pool_compose_document(
+                    Path(args.root), defaults, owner_id=args.owner_id, **limits
+                )
+            sys.stdout.write(text)
             return 0
         if args.materialize_stdin:
             if not args.root or not args.env_file:

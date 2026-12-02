@@ -85,6 +85,46 @@ node scripts/feishu_register_app.mjs
 
 容器里的隔离清扫（entrypoint）沿用主栈的四槽逻辑，而 v0.23 把网关槽放在 `/run/hermes-service`、旧代码探测 `/run/service`，所以日志里会出现「等满 900s 只见到 0 个 gateway 服务目录 —— 隔离可能扫漏」。这不影响聊天（凭据只在 owner 手里），但多余的网关进程不会被收掉；修这一条要重建镜像（`be3f7a7` 在 `fix/hermes-bind-96` 分支上）。
 
+## 一容器多助手（pool，形态 C）
+
+同一个用户的多个助手可以放进一个容器：一个 home、多个 profile、**一个**根网关服务全部 profile（Hermes 的 multiplex 拓扑）。`bind_agent.py` 新增两个入口，与上面的「一助手一容器」并存、互不影响：
+
+```bash
+# 往池里加一个助手（stdin 传飞书凭据 JSON）
+uv run --with pyyaml python3 scripts/bind_agent.py \
+  --materialize-profile --root /srv/pools/<owner> \
+  --profile-id a1b2c3d4 --env-file model.env --create-pool-home < cred.json
+
+# 生成这个池容器的 compose（一个 service、根网关）
+uv run --with pyyaml python3 scripts/bind_agent.py \
+  --pool-compose --root /srv/pools/<owner> --owner-id <owner> --write
+```
+
+加完的目录形如：
+
+```
+/srv/pools/<owner>/            ← 容器挂到 /opt/data
+├── compose.yml                根网关：command: gateway run --replace
+└── profiles/
+    └── a1b2c3d4/
+        ├── config.yaml        模型 / 记忆(builtin) / tts；**不写 gateway.standalone**
+        ├── .env               该助手的飞书凭据、模型 key、MCP key（0600）
+        ├── SOUL.md            profile 标记，缺了它开机不认这个 profile
+        └── gateway_state.json desired_state=running（container_boot 据此 fold 进根槽位）
+```
+
+三条与布局 A 相反的约定，都是刻意的：
+
+- **不写 `gateway.standalone`**：池里由根网关服务所有 profile；写了 standalone 就退回「一个 profile 一个网关」，正是 #96 的冲突源。
+- **凭据只写 `profiles/<id>/.env`**：池容器没有 `env_file`，容器级 env 对每个 profile 都可见，会让根网关抢走某个助手的 app_id。
+- **不设 `HERMES_PROFILE`**：wrapper 按 `default` 保留根槽位，命名槽位由 `container_boot` fold 进去。
+
+还没有做的（切到 C 之前必须补）：
+
+1. 镜像侧：`entrypoint-wrapper.sh` 的网关隔离清扫按「只留 `HERMES_PROFILE`」写死，池里要改成「保留清单里的所有 profile」（`fix/hermes-bind-96` 的 `be3f7a7` 是相关改动）。
+2. 执行端：新增 profile 后需要热注册（`hermes -p <id> gateway start`）或等根网关 30s 重扫；`--managed-v2` 的 `ready` 事件要改成读根 `gateway_state.json` 的 `<profile>:feishu` 条目 —— multiplex 下不再写 per-profile 状态文件。
+3. 用户系统：寻址从 container 改成 `(container, profile)`，`assistant_creations` 增加 `container_id` / `profile`。
+
 ## 停和删
 
 停容器：
