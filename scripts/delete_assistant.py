@@ -4,6 +4,7 @@
 import json
 import re
 import shutil
+import stat
 import sys
 from pathlib import Path
 
@@ -11,6 +12,68 @@ import yaml
 
 from bind_agent import load_defaults, shared_compose_lock, write_shared_compose
 from manage_assistant_git_mcp import docker, mount_path
+
+
+def _read_binding_record(binding_dir: Path) -> dict | None:
+    """Read ``bind.json`` from the host, or through a root container when the home is protected.
+
+    A rootless assistant home ends up owned by the container's Hermes user, so the
+    host caller cannot traverse the directory even though ``bind.json`` itself may
+    still be owned by it. Falling back to a throwaway root container keeps the
+    ownership check available without widening any permission bit.
+
+    Args:
+        binding_dir: Home (or half-renamed pending directory) to read from.
+
+    Returns:
+        The parsed record, or ``None`` when the file is absent.
+
+    Raises:
+        ValueError: The record would be a symlink.
+    """
+    record = binding_dir / "bind.json"
+    try:
+        info = record.lstat()
+    except FileNotFoundError:
+        return None
+    except OSError:
+        return _read_binding_in_container(binding_dir)
+    if stat.S_ISLNK(info.st_mode):
+        raise ValueError("invalid_assistant_record")
+    try:
+        return json.loads(record.read_text(encoding="utf-8"))
+    except FileNotFoundError:
+        return None
+    except OSError:
+        return _read_binding_in_container(binding_dir)
+
+
+def _read_binding_in_container(binding_dir: Path) -> dict:
+    """Read ``bind.json`` as root inside a temporary container.
+
+    The target container is not used: it may already be stopped or removed by the
+    time deletion runs, so a throwaway container over the same bind mount is the
+    only reader that always exists.
+
+    Args:
+        binding_dir: Directory to mount read-only at ``/assistant-data``.
+
+    Returns:
+        The parsed record.
+
+    Raises:
+        ValueError: The record exceeds the size cap.
+    """
+    image = load_defaults()["container"]["image"]
+    payload = docker(
+        "run", "--rm", "--pull=never", "--network", "none", "--user", "0",
+        "--mount", f"type=bind,source={binding_dir},target=/assistant-data,readonly",
+        "--entrypoint", "/bin/cat", image, "/assistant-data/bind.json",
+        timeout=35,
+    )
+    if len(payload) > 16384:
+        raise ValueError("invalid_assistant_record")
+    return json.loads(payload)
 
 
 def _read_shared_compose(root: Path, container_name: str) -> dict:
@@ -73,9 +136,9 @@ def delete_assistant(root: Path, assistant_id: str) -> None:
         and not any(pending.iterdir())
     )
     if binding_dir.exists() and not empty_pending:
-        if not record.is_file() or record.is_symlink():
+        binding = _read_binding_record(binding_dir)
+        if not binding:
             raise ValueError("invalid_assistant_record")
-        binding = json.loads(record.read_text(encoding="utf-8"))
         if binding.get("agent_id") != assistant_id or binding.get("container_name") != name:
             raise ValueError("invalid_assistant_record")
         if creation_id := binding.get("creation_id"):
@@ -131,5 +194,6 @@ if __name__ == "__main__":
     try:
         _, root_path, target_id = sys.argv
         delete_assistant(Path(root_path), target_id)
-    except Exception:
+    except Exception as error:
+        print(f"delete_assistant.py: {error}", file=sys.stderr)
         sys.exit(1)

@@ -97,3 +97,38 @@ def test_permission_recovery_keeps_binding_until_cleanup(tmp_path, monkeypatch):
     manager.delete_assistant(tmp_path, assistant_id)
 
     assert repaired and not pending.exists()
+
+
+def test_protected_home_is_read_through_a_root_container(tmp_path, monkeypatch):
+    manager = load_manager(monkeypatch)
+    assistant_id = "d" * 8
+    name = binding(tmp_path, assistant_id)
+    home = tmp_path / assistant_id
+    protected = home / "bind.json"
+    native_lstat = Path.lstat
+
+    def lstat(self):
+        if self == protected:
+            raise PermissionError("rootless hermes home")
+        return native_lstat(self)
+
+    payload = json.dumps({"agent_id": assistant_id, "container_name": name})
+    calls = []
+
+    def docker(*args, **_kwargs):
+        calls.append(args)
+        if args[:2] == ("container", "ls"):
+            return ""
+        assert args[:2] == ("run", "--rm")
+        assert f"type=bind,source={home},target=/assistant-data,readonly" in args
+        assert args[-1] == "/assistant-data/bind.json"
+        return payload
+
+    monkeypatch.setattr(Path, "lstat", lstat)
+    monkeypatch.setattr(manager, "docker", docker)
+    monkeypatch.setattr(manager, "load_defaults", lambda: {"container": {"image": "hermes-test"}}, raising=False)
+
+    manager.delete_assistant(tmp_path, assistant_id)
+
+    assert [args[:2] for args in calls] == [("run", "--rm"), ("container", "ls")]
+    assert not home.exists()
