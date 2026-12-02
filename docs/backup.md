@@ -32,7 +32,8 @@ backup-all-docker.sh
   ├── openclaw/scripts/backup.sh   → OpenClaw 数据
   ├── claude/scripts/backup.sh     → Claude Code + cc-connect 数据
   ├── scripts/backup-data.sh       → ~/.myagentdata
-  └── tdai-memory/scripts/backup.sh → TDAI Memory 数据
+  ├── tdai-memory/scripts/backup.sh → TDAI Memory 数据
+  └── uptime-kuma/scripts/backup.sh → Uptime Kuma kuma.db（sqlite3 .backup 热备）
 ```
 
 每个脚本做选择性 rsync 到时间戳快照目录，维护 `latest/` **目录**（`rsync -a --delete` 同步，**不是软链接** —— 云盘本来就不同步符号链接）。失败跟踪：单步失败不中断，最终汇总退出码。
@@ -49,6 +50,7 @@ backup-all-docker.sh
 | OpenClaw | `openclaw.json`、`agents/`（会话库热备）、`flows/`、`extensions/`、`memory/main.sqlite` + `memory-tdai/memories.sqlite`（热备份；2.0 迁移后本机已不存在） |
 | TDAI Memory | `memories.sqlite`（sqlite3 热备）、`scene_blocks/`、`persona.md`、`checkpoint.json` |
 | Data | `~/.myagentdata/` 整目录 rsync（论文清单 `paper-queue/queue.sqlite` 与 `-wal`/`-shm` 除外 —— 它单独用 `sqlite3 .backup` 热备；语雀 `yuque-mcp/change_data/` 的正文快照随 rsync 上云、`change_summary.db` 同样走热备） |
+| Uptime Kuma | `~/.uptime-kuma/kuma.db`（备份时短暂 `docker stop uptime-kuma` → `sqlite3 .backup` → `docker start`；跨容器并发读 WAL 会得到坏快照；快照 `PRAGMA quick_check` 验收；默认保留 7 天，约 120MB/天）。2026-11-08 / 2026-12-02 两次 `SQLITE_NOTADB` 后收编 |
 
 > **活库热备**（2026-09-21 事故 + 全量审计固化）：所有被备份的活 SQLite 都走热备
 > 清单（所在脚本的 rsync 里排除裸库与 sidecar）：
@@ -62,6 +64,9 @@ backup-all-docker.sh
 >   `cron/notepad.db`（`-readonly`）
 > - `openclaw`：`agents/*/agent/openclaw-agent.sqlite`（146MB 级）、`memory/main.sqlite`
 >   与 `memory-tdai/memories.sqlite`（`-readonly`；2.0 迁移后本机已不存在）
+> - `uptime-kuma`（`uptime-kuma/scripts/backup.sh`）：`kuma.db`（WAL ⇒
+>   `~/.uptime-kuma` 一条 rw 挂载；`.backup` 先落 `/tmp` 再入快照，快照立即
+>   `PRAGMA quick_check`，非 `ok` 即删快照并 fail loud）
 >
 > 三条规则：① 热备**先写 `.tmp`、成功才 `mv`** —— `.backup` 会先建目标文件再读源，
 > 失败时直接写最终名会留下 0 字节假库（恢复方读成「是空的」，比缺文件更阴险）；
@@ -111,6 +116,7 @@ docker compose exec backup-cron /scripts/backup-all-docker.sh
 ```bash
 ./scripts/restore.sh all latest            # 恢复全部最新快照
 ./scripts/restore.sh hermes latest         # 恢复单个
+./scripts/restore.sh uptime-kuma latest    # 恢复 Kuma（自动停/起容器）
 ./scripts/restore.sh claude 2026-04-23_090000  # 指定时间戳
 ```
 
@@ -123,6 +129,7 @@ docker compose exec backup-cron /scripts/backup-all-docker.sh
 ```bash
 BACKUP_CRON="0 2 * * *"    # cron 表达式（默认每天凌晨 2:00）
 BACKUP_KEEP_DAYS=30        # 快照保留天数
+UPTIME_KUMA_BACKUP_KEEP_DAYS=7  # Kuma 快照保留天数（库约 120MB/天，默认 7）
 ```
 
 `.cloud.conf` 中的 `BACKUP_ROOT` 指定云盘路径（Google Drive / OneDrive / 自定义）。

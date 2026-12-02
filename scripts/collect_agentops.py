@@ -9,6 +9,7 @@ Detects:
   - Gateway error loops
   - Unhealthy containers
   - Unusable tirith security scanner (fails open silently)
+  - Corrupt Uptime Kuma SQLite database (SQLITE_NOTADB)
 
 Output: ~/.myagentdata/agentops/inbox.md (auto items merged with manual)
 
@@ -71,6 +72,12 @@ BACKUP_ROOT = os.environ.get(
 )
 GATEWAY_ERROR_SCRIPT = str(REPO_ROOT / "scripts" / "check-gateway-errors.sh")
 GATEWAY_ERR_LOG = os.path.expanduser("~/.openclaw/logs/gateway.err.log")
+UPTIME_KUMA_DB = Path(
+    os.environ.get(
+        "AGENTOPS_UPTIME_KUMA_DB",
+        os.path.expanduser("~/.uptime-kuma/kuma.db"),
+    )
+)
 
 # Hermes 的预执行安全扫描器 tirith 装在 $HERMES_HOME/bin/，而 $HERMES_HOME(=
 # ~/.hermes) 同时是容器挂载的 /opt/data —— 宿主与容器共用同一路径，所以宿主机上
@@ -499,6 +506,50 @@ def check_disk_usage(threshold_percent=DISK_THRESHOLD_PERCENT):
         }]
 
     return []
+
+
+# =============================================================
+# Uptime Kuma DB integrity
+# =============================================================
+
+
+def probe_uptime_kuma_db(path: Path | None = None, timeout: int = 15) -> list[dict]:
+    """Return a signal if kuma.db is missing a valid SQLite header/schema."""
+    db = Path(path) if path is not None else UPTIME_KUMA_DB
+    if not db.exists():
+        return []
+
+    try:
+        result = subprocess.run(
+            ["sqlite3", "-cmd", ".timeout 5000", str(db), "PRAGMA quick_check;"],
+            capture_output=True,
+            text=True,
+            timeout=timeout,
+        )
+    except (OSError, subprocess.TimeoutExpired) as exc:
+        detail = f"无法检查: {exc}"
+    else:
+        output = (result.stdout or "").strip()
+        if result.returncode == 0 and output == "ok":
+            return []
+        detail = (output or result.stderr or "quick_check 无输出").splitlines()[0][:300]
+
+    return [{
+        "title": "Uptime Kuma 数据库完整性异常",
+        "date": datetime.now().strftime("%Y-%m-%d"),
+        "source": "auto | sqlite3 PRAGMA quick_check",
+        "status": "new",
+        "owner": "owen",
+        "evidence": f"{db} quick_check: {detail}",
+        "why_it_matters": (
+            "kuma.db 损坏时 Uptime Kuma 会 SQLITE_NOTADB 无法启动；"
+            "没有热备就只能重建并丢失历史。"
+        ),
+        "suggested_next_action": (
+            "按 docs/backup.md 用 scripts/restore.sh uptime-kuma latest 恢复，或重建 Kuma。"
+        ),
+        "needs_human_decision": True,
+    }]
 
 
 # =============================================================
@@ -1004,6 +1055,9 @@ def collect_all_signals():
 
     # Disk usage
     items.extend(check_disk_usage())
+
+    # Uptime Kuma DB integrity
+    items.extend(probe_uptime_kuma_db())
 
     # Gateway errors
     items.extend(check_gateway_errors())

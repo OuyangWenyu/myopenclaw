@@ -83,7 +83,7 @@ EOF
     return 0
 }
 
-mkdir -p "${BACKUP_ROOT}/hermes" "${BACKUP_ROOT}/openclaw" "${BACKUP_ROOT}/claude" "${BACKUP_ROOT}/data" "${BACKUP_ROOT}/tdai-memory"
+mkdir -p "${BACKUP_ROOT}/hermes" "${BACKUP_ROOT}/openclaw" "${BACKUP_ROOT}/claude" "${BACKUP_ROOT}/data" "${BACKUP_ROOT}/tdai-memory" "${BACKUP_ROOT}/uptime-kuma"
 
 echo "📦 [$(date '+%Y-%m-%d %H:%M:%S')] 开始备份"
 echo "   备份根目录: ${BACKUP_ROOT}"
@@ -94,6 +94,7 @@ run_step "openclaw"    env HOME=/root bash /openclaw-scripts/backup.sh "${TIMEST
 run_step "claude"      env HOME=/root bash /claude-scripts/backup.sh "${TIMESTAMP}"
 run_step "data"        env DATA_ROOT=/.myagentdata bash /scripts/backup-data.sh "${TIMESTAMP}"
 run_step "tdai-memory" env TDAI_DATA_SRC=/.myagentdata/tdai-memory bash /tdai-scripts/backup.sh "${TIMESTAMP}"
+run_step "uptime-kuma" env UPTIME_KUMA_STOP_CONTAINER=1 UPTIME_KUMA_DATA=/uptime-kuma bash /uptime-kuma-scripts/backup.sh "${TIMESTAMP}"
 
 write_heartbeat
 
