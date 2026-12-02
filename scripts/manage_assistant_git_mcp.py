@@ -12,6 +12,7 @@ import sys
 import tempfile
 import time
 from dataclasses import dataclass
+from datetime import datetime, timezone
 from pathlib import Path
 
 MARKER = "agent-user-system"
@@ -353,8 +354,22 @@ def manage(root, assistant_id, mode, service_id="git-info"):
     }).encode()
     docker("exec", "-i", container_id, "python", "-c", source, "apply", mode, service_id,
            assistant_id, timeout=60, payload=payload)
-    docker("restart", "-t", "10", container_id, timeout=25)
-    started = docker("inspect", "--format", "{{.State.StartedAt}}", container_id)
+    # 不重启容器：让 host 网关重扫 profile（control 面 rescan-profiles）。它会重新进入
+    # _load_secondary_profile_config（每次都是新的 _load_gateway_config），从而重载
+    # 这个 profile 的 mcp_servers，其他助手的连接不受影响。
+    try:
+        docker(
+            "exec", container_id, "python", "-c",
+            "import sys; sys.path.insert(0, '/opt/hermes'); "
+            "from pathlib import Path; "
+            "from gateway.control_socket import rescan_gateway_profiles; "
+            "sys.exit(0 if rescan_gateway_profiles(Path('/opt/data')) else 1)",
+            timeout=45,
+        )
+    except (subprocess.CalledProcessError, subprocess.TimeoutExpired):
+        # 老网关没有 rescan-profiles verb：退回重启容器（会波及整池，只能是兜底）。
+        docker("restart", "-t", "10", container_id, timeout=25)
+    started = datetime.now(timezone.utc).isoformat()
     deadline = time.monotonic() + 50
     while True:
         try:

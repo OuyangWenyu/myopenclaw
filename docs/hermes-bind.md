@@ -139,7 +139,7 @@ node scripts/feishu_register_app.mjs --pool-ready <容器名> --profile-id <id> 
 2. 把 `profiles/<id>` 改名成 `.deleting-<id>` 再删（容器用户占有的目录用一次性 root 容器 chown 后清）；
 3. 只有当**这是池里最后一个** profile 时，才 `docker rm -f` 容器、删 `compose.yml`、删池 home（`root` 本身就是池 home 时保留它）。
 
-MCP 开关（`scripts/manage_assistant_git_mcp.py`）也按 profile 走：`profile_paths(<id>)`、`platforms["<id>:feishu"]` 判就绪、容器与挂载从池 compose 解析。**注意：池网关只在重启时重读配置，所以开/关一个 MCP 会重启整个池容器**（池里所有助手会重连一次）。
+MCP 开关（`scripts/manage_assistant_git_mcp.py`）也按 profile 走：`profile_paths(<id>)`、`platforms["<id>:feishu"]` 判就绪、容器与挂载从池 compose 解析。**开/关一个 MCP 不重启容器**：改完 `profiles/<id>/config.yaml` 后调控制面 `rescan-profiles`，host 网关会重新进入 `_load_secondary_profile_config`（每次都是新的 `_load_gateway_config`），只重载这一个 profile 的 `mcp_servers`；老网关缺这个 verb 时才退回重启容器（兜底，会波及整池）。
 
 还没有做的：
 
