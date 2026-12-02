@@ -320,18 +320,25 @@ function registerProfile(container, profileId, timeout) {
 /**
  * Wait until the host gateway serves this profile and its Feishu link is up.
  *
+ * The multiplex gateway publishes ``served_profiles`` plus one entry per
+ * profile and platform, e.g. ``"aaaa1111:feishu": {"state": "connected"}``
+ * (observed on a live pool). ``state`` is ``connected`` / ``retrying`` / ...,
+ * so this is exact per-profile evidence — a container-wide log grep cannot tell
+ * one assistant's websocket from another's.
+ *
  * @param {string} container Pool container name.
  * @param {string} profileId 8-hex profile name.
  * @param {{timeoutMs?: number, intervalMs?: number}} [options]
- * @returns {Promise<{ok: boolean, reason: string, served: boolean, logs: string}>}
+ * @returns {Promise<{ok: boolean, reason: string, served: boolean, platform: string}>}
  */
 async function waitForPoolProfile(container, profileId, options = {}) {
   const timeoutMs = Number(options.timeoutMs ?? CONNECT_TIMEOUT_MS);
   const intervalMs = Number(options.intervalMs ?? CONNECT_POLL_MS);
   const deadline = Date.now() + timeoutMs;
+  const platformKey = profileId === "default" ? "feishu" : `${profileId}:feishu`;
   let reason = "profile is not served by the pool gateway within timeout";
   let served = false;
-  let logs = "";
+  let platform = "absent";
   for (;;) {
     const state = readPoolState(container);
     served = Boolean(
@@ -339,21 +346,18 @@ async function waitForPoolProfile(container, profileId, options = {}) {
         Array.isArray(state.state?.served_profiles) &&
         state.state.served_profiles.includes(profileId),
     );
+    platform = (state.ok && state.state?.platforms?.[platformKey]?.state) || "absent";
+    if (served && platform === "connected") {
+      return { ok: true, reason: "", served, platform };
+    }
     if (served) {
-      const read = readContainerLogs(container);
-      logs = read.text;
-      if (read.ok && CONNECT_PATTERN.test(read.text)) {
-        return { ok: true, reason: "", served, logs };
-      }
-      reason = read.ok
-        ? "served but no feishu websocket log yet"
-        : read.reason || reason;
+      reason = `served but ${platformKey} is ${platform}`;
     } else if (state.reason) {
       reason = state.reason;
     }
     const remaining = deadline - Date.now();
     if (remaining <= 0) {
-      return { ok: false, reason, served, logs };
+      return { ok: false, reason, served, platform };
     }
     await sleep(Math.min(intervalMs, remaining));
   }
@@ -939,7 +943,7 @@ if (process.argv.includes("--managed-protocol-version")) {
   waitForPoolProfile(container, profileId, { timeoutMs, intervalMs }).then(
     (result) => {
       process.stdout.write(
-        `${JSON.stringify({ ok: result.ok, served: result.served, reason: result.reason })}\n`,
+        `${JSON.stringify({ ok: result.ok, served: result.served, platform: result.platform, reason: result.reason })}\n`,
       );
       process.exit(result.ok ? 0 : 3);
     },

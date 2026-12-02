@@ -126,11 +126,11 @@ uv run --with pyyaml python3 scripts/bind_agent.py \
 
 「一助手一容器」那套（独立 home + `gateway.standalone` + 每助手一份 compose 服务）已经从代码里删除，不再有第二条创建路径。
 
-新增 profile 后，脚本会立刻 `docker exec <容器> hermes -p <id> gateway start` 让根网关接管（不等 30s 重扫，失败只告警）；就绪判定读**根** `gateway_state.json` 的 `served_profiles`（必须包含本 profile）**且**容器日志出现 `connected to wss://`——multiplex 下不再有 per-profile 状态文件。可单独复检：
+新增 profile 后，脚本会立刻 `docker exec <容器> hermes -p <id> gateway start` 让根网关接管（不等 30s 重扫，失败只告警）；就绪判定读**根** `gateway_state.json` 的两处结构化字段——`served_profiles` 含本 profile，且 `platforms["<id>:feishu"].state == "connected"`（multiplex 下平台键就是 `<profile>:feishu`，没有 per-profile 状态文件）。可单独复检：
 
 ```bash
 node scripts/feishu_register_app.mjs --pool-ready <容器名> --profile-id <id> --timeout-ms 90000
-# 退出码：0 就绪 / 3 超时（输出 {"ok":false,"served":…,"reason":…}）
+# 退出码：0 就绪 / 3 超时（输出 {"ok":false,"served":…,"platform":"retrying","reason":…}）
 ```
 
 还没有做的：

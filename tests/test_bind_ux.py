@@ -278,12 +278,47 @@ def test_pool_ready_passes_when_served_and_connected(
 ) -> None:
     state = tmp_path / "gateway_state.json"
     state.write_text(
-        json.dumps({"served_profiles": ["11223344", "aabbccdd"], "platforms": {}}),
+        json.dumps(
+            {
+                "served_profiles": ["default", "11223344", "aabbccdd"],
+                "platforms": {
+                    "11223344:feishu": {"state": "retrying"},
+                    "aabbccdd:feishu": {"state": "connected"},
+                },
+            }
+        ),
         encoding="utf-8",
     )
     completed = _run_node(POOL_READY, fake_docker, "connected", state=state)
     assert completed.returncode == 0, completed.stderr
-    assert json.loads(completed.stdout) == {"ok": True, "served": True, "reason": ""}
+    assert json.loads(completed.stdout) == {
+        "ok": True,
+        "served": True,
+        "platform": "connected",
+        "reason": "",
+    }
+
+
+def test_pool_ready_waits_for_the_feishu_link_not_just_the_serve(
+    fake_docker: tuple[Path, Path], tmp_path: Path
+) -> None:
+    """served 但飞书还在 retrying 时不算就绪（日志里有别人的 wss 也不行）。"""
+    state = tmp_path / "gateway_state.json"
+    state.write_text(
+        json.dumps(
+            {
+                "served_profiles": ["default", "aabbccdd"],
+                "platforms": {"aabbccdd:feishu": {"state": "retrying"}},
+            }
+        ),
+        encoding="utf-8",
+    )
+    completed = _run_node(POOL_READY, fake_docker, "connected", state=state)
+    assert completed.returncode == 3
+    payload = json.loads(completed.stdout)
+    assert payload["served"] is True
+    assert payload["platform"] == "retrying"
+    assert "retrying" in payload["reason"]
 
 
 def test_pool_ready_times_out_when_the_profile_is_not_served(
