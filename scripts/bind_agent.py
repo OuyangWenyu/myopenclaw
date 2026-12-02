@@ -512,7 +512,7 @@ def load_model_env(path: Path) -> dict[str, str]:
     found = {key: "" for key in MODEL_ENV_KEYS}
     if not path.is_file():
         return found
-    for line in path.read_text(encoding="utf-8").splitlines():
+    for line in path.read_text(encoding="utf-8-sig").splitlines():
         stripped = line.strip()
         if not stripped or stripped.startswith("#") or "=" not in stripped:
             continue
