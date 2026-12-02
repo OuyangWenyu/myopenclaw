@@ -126,11 +126,17 @@ uv run --with pyyaml python3 scripts/bind_agent.py \
 
 「一助手一容器」那套（独立 home + `gateway.standalone` + 每助手一份 compose 服务）已经从代码里删除，不再有第二条创建路径。
 
+新增 profile 后，脚本会立刻 `docker exec <容器> hermes -p <id> gateway start` 让根网关接管（不等 30s 重扫，失败只告警）；就绪判定读**根** `gateway_state.json` 的 `served_profiles`（必须包含本 profile）**且**容器日志出现 `connected to wss://`——multiplex 下不再有 per-profile 状态文件。可单独复检：
+
+```bash
+node scripts/feishu_register_app.mjs --pool-ready <容器名> --profile-id <id> --timeout-ms 90000
+# 退出码：0 就绪 / 3 超时（输出 {"ok":false,"served":…,"reason":…}）
+```
+
 还没有做的：
 
-1. 执行端：新增 profile 后需要热注册（`hermes -p <id> gateway start`）或等根网关 30s 重扫；`--managed-v2` 的 `ready` 事件要改成读根 `gateway_state.json` 的 `<profile>:feishu` 条目 —— multiplex 下不再写 per-profile 状态文件。
-2. 删除与 MCP：`delete_assistant.py` 仍是「删 home + 删容器」，要改成删 `profiles/<id>`（容器空了再删）；`manage_assistant_git_mcp.py` 里 `OWNER = /opt/data/profiles/owner` 与 `hermes-bind-<id>` 容器名要按 profile 参数化。
-3. 用户系统：寻址从 container 改成 `(container, profile)`，`assistant_creations` 增加 `container_id` / `profile`。
+1. 删除与 MCP：`delete_assistant.py` 仍是「删 home + 删容器」，要改成删 `profiles/<id>`（容器空了再删）；`manage_assistant_git_mcp.py` 里 `OWNER = /opt/data/profiles/owner` 与 `hermes-bind-<id>` 容器名要按 profile 参数化。
+2. 用户系统：寻址从 container 改成 `(container, profile)`，`assistant_creations` 增加 `container_id` / `profile`。
 
 ## 停和删
 

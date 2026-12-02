@@ -1,4 +1,4 @@
-﻿"""Behavior tests for the bind script's closing UX.
+"""Behavior tests for the bind script's closing UX.
 
 These tests never talk to a real Docker daemon: the ``docker`` binary on PATH
 is a small shell script that records its argv and answers ``logs`` according
@@ -38,6 +38,20 @@ if [ "$1" = "logs" ]; then
       ;;
   esac
 fi
+if [ "$1" = "exec" ]; then
+  case "$*" in
+    *"cat /opt/data/gateway_state.json"*)
+      # 池的运行时状态：由 FAKE_DOCKER_STATE 指向的 JSON 文件提供
+      if [ -n "${FAKE_DOCKER_STATE:-}" ] && [ -f "${FAKE_DOCKER_STATE}" ]; then
+        cat "${FAKE_DOCKER_STATE}"
+        exit 0
+      fi
+      echo "cat: /opt/data/gateway_state.json: No such file or directory" >&2
+      exit 1
+      ;;
+    *) exit 0 ;;
+  esac
+fi
 exit 0
 """
 
@@ -60,12 +74,15 @@ def _run_node(
     fake_docker: tuple[Path, Path],
     mode: str,
     timeout: float = 30,
+    state: Path | None = None,
 ) -> subprocess.CompletedProcess[str]:
     bin_dir, calls = fake_docker
     env = os.environ.copy()
     env["PATH"] = f"{bin_dir}{os.pathsep}{env.get('PATH', '')}"
     env["FAKE_DOCKER_CALLS"] = str(calls)
     env["FAKE_DOCKER_MODE"] = mode
+    if state is not None:
+        env["FAKE_DOCKER_STATE"] = str(state)
     return subprocess.run(
         ["node", str(SCRIPT), *args],
         cwd=REPO_ROOT,
@@ -233,3 +250,57 @@ def test_mark_profile_failed_reports_a_missing_profile_without_a_traceback(
     assert "Traceback" not in completed.stderr
 
     assert "Traceback" not in completed.stderr
+
+# ── 池的就绪判定：served_profiles（根 gateway_state.json）+ wss 日志 ──
+
+POOL_READY = [
+    "--pool-ready",
+    "hermes-pool-owner1",
+    "--profile-id",
+    "aabbccdd",
+    "--timeout-ms",
+    "1500",
+    "--interval-ms",
+    "50",
+]
+
+
+def test_pool_ready_requires_a_profile_id(
+    fake_docker: tuple[Path, Path],
+) -> None:
+    completed = _run_node(["--pool-ready", "hermes-pool-owner1"], fake_docker, "silent")
+    assert completed.returncode == 1
+    assert "--profile-id" in completed.stderr
+
+
+def test_pool_ready_passes_when_served_and_connected(
+    fake_docker: tuple[Path, Path], tmp_path: Path
+) -> None:
+    state = tmp_path / "gateway_state.json"
+    state.write_text(
+        json.dumps({"served_profiles": ["11223344", "aabbccdd"], "platforms": {}}),
+        encoding="utf-8",
+    )
+    completed = _run_node(POOL_READY, fake_docker, "connected", state=state)
+    assert completed.returncode == 0, completed.stderr
+    assert json.loads(completed.stdout) == {"ok": True, "served": True, "reason": ""}
+
+
+def test_pool_ready_times_out_when_the_profile_is_not_served(
+    fake_docker: tuple[Path, Path], tmp_path: Path
+) -> None:
+    state = tmp_path / "gateway_state.json"
+    state.write_text(json.dumps({"served_profiles": ["11223344"]}), encoding="utf-8")
+    completed = _run_node(POOL_READY, fake_docker, "connected", state=state)
+    assert completed.returncode == 3
+    payload = json.loads(completed.stdout)
+    assert payload["ok"] is False
+    assert payload["served"] is False
+
+
+def test_pool_ready_reports_an_unreadable_state_file(
+    fake_docker: tuple[Path, Path],
+) -> None:
+    completed = _run_node(POOL_READY, fake_docker, "connected")
+    assert completed.returncode == 3
+    assert json.loads(completed.stdout)["reason"] == "gateway_state.json unreadable"

@@ -268,6 +268,98 @@ async function waitForConnection(container, options = {}) {
 }
 
 /**
+ * Read the pool gateway's runtime status (``gateway_state.json``).
+ *
+ * A multiplex gateway publishes ``served_profiles`` there (gateway/status.py
+ * writes gateway_state.json; run_adapters._record_served_profiles fills the
+ * list), so this is the authoritative "is my profile being served" signal.
+ * Per-profile state files no longer exist in a pool.
+ *
+ * @param {string} container Pool container name.
+ * @returns {{ok: boolean, state?: object, reason?: string}}
+ */
+function readPoolState(container) {
+  const result = spawnSync(
+    "docker",
+    ["exec", container, "cat", "/opt/data/gateway_state.json"],
+    { encoding: "utf8", timeout: 10000 },
+  );
+  if (result.status !== 0) {
+    return { ok: false, reason: "gateway_state.json unreadable" };
+  }
+  try {
+    return { ok: true, state: JSON.parse(result.stdout) };
+  } catch {
+    return { ok: false, reason: "gateway_state.json malformed" };
+  }
+}
+
+/**
+ * Ask the host gateway to start serving one profile right away.
+ *
+ * Without this the host picks the profile up on its next 30 s rescan. A
+ * non-zero exit is not fatal — the rescan still gets there, just slower.
+ *
+ * @param {string} container Pool container name.
+ * @param {string} profileId 8-hex profile name.
+ * @param {number} [timeout]
+ * @returns {{ok: boolean, text: string}}
+ */
+function registerProfile(container, profileId, timeout) {
+  const result = spawnSync(
+    "docker",
+    ["exec", container, "hermes", "-p", profileId, "gateway", "start"],
+    { encoding: "utf8", timeout: timeout || 30000 },
+  );
+  return {
+    ok: result.status === 0,
+    text: `${result.stdout || ""}${result.stderr || ""}`,
+  };
+}
+
+/**
+ * Wait until the host gateway serves this profile and its Feishu link is up.
+ *
+ * @param {string} container Pool container name.
+ * @param {string} profileId 8-hex profile name.
+ * @param {{timeoutMs?: number, intervalMs?: number}} [options]
+ * @returns {Promise<{ok: boolean, reason: string, served: boolean, logs: string}>}
+ */
+async function waitForPoolProfile(container, profileId, options = {}) {
+  const timeoutMs = Number(options.timeoutMs ?? CONNECT_TIMEOUT_MS);
+  const intervalMs = Number(options.intervalMs ?? CONNECT_POLL_MS);
+  const deadline = Date.now() + timeoutMs;
+  let reason = "profile is not served by the pool gateway within timeout";
+  let served = false;
+  let logs = "";
+  for (;;) {
+    const state = readPoolState(container);
+    served = Boolean(
+      state.ok &&
+        Array.isArray(state.state?.served_profiles) &&
+        state.state.served_profiles.includes(profileId),
+    );
+    if (served) {
+      const read = readContainerLogs(container);
+      logs = read.text;
+      if (read.ok && CONNECT_PATTERN.test(read.text)) {
+        return { ok: true, reason: "", served, logs };
+      }
+      reason = read.ok
+        ? "served but no feishu websocket log yet"
+        : read.reason || reason;
+    } else if (state.reason) {
+      reason = state.reason;
+    }
+    const remaining = deadline - Date.now();
+    if (remaining <= 0) {
+      return { ok: false, reason, served, logs };
+    }
+    await sleep(Math.min(intervalMs, remaining));
+  }
+}
+
+/**
  * Stop the one container this bind started.
  *
  * @param {{container_name: string, compose_file: string}} record
@@ -517,6 +609,14 @@ function applyCredential(request) {
       error.code = "compose_failed";
       throw error;
     }
+    // 立刻让根网关接管这个 profile（否则最多等 30s 重扫）。失败只告警：
+    // 重扫仍然会把它接上，只是慢一点。
+    const registered = registerProfile(record.container_name, profileId, request.timeout);
+    if (!registered.ok) {
+      process.stderr.write(
+        "warning: profile registration returned non-zero; the pool rescans every 30s\n",
+      );
+    }
   }
   return record;
 }
@@ -591,7 +691,10 @@ async function scan() {
       },
     });
 
-    const connection = await waitForConnection(record.container_name);
+    const connection = await waitForPoolProfile(
+      record.container_name,
+      record.profile,
+    );
     if (!connection.ok) {
       // 池里没有「这台助手自己的容器」可停：拉不起来就只记失败。
       const stopped = record.compose_file ? stopContainer(record) : { ok: true, text: "" };
@@ -819,6 +922,24 @@ if (process.argv.includes("--managed-protocol-version")) {
     (result) => {
       process.stdout.write(
         `${JSON.stringify({ ok: result.ok, reason: result.reason })}\n`,
+      );
+      process.exit(result.ok ? 0 : 3);
+    },
+    fail,
+  );
+} else if (argValue("--pool-ready")) {
+  const container = argValue("--pool-ready");
+  const profileId = argValue("--profile-id");
+  const timeoutMs = Number(argValue("--timeout-ms") || CONNECT_TIMEOUT_MS);
+  const intervalMs = Number(argValue("--interval-ms") || CONNECT_POLL_MS);
+  if (!profileId) {
+    process.stderr.write("--pool-ready requires --profile-id\n");
+    process.exit(1);
+  }
+  waitForPoolProfile(container, profileId, { timeoutMs, intervalMs }).then(
+    (result) => {
+      process.stdout.write(
+        `${JSON.stringify({ ok: result.ok, served: result.served, reason: result.reason })}\n`,
       );
       process.exit(result.ok ? 0 : 3);
     },
