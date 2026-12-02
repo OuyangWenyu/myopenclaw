@@ -69,6 +69,9 @@ services:
       - FEISHU_APP_SECRET=${FEISHU_APP_SECRET:-}
       - DWS_CONFIG_DIR=/opt/dws-config
       - DWS_KEYCHAIN_DIR=/opt/dws-config/keychain
+      - MINUTES_INGEST_ENABLED=${MINUTES_INGEST_ENABLED:-1}
+      - MINUTES_INGEST_URL=${MINUTES_INGEST_URL:-http://aisecretary:8000}
+      - MINUTES_DEFAULT_OWNER=${MINUTES_DEFAULT_OWNER:-}
       - EMAIL_OUTLOOK_ADDRESS=${EMAIL_OUTLOOK_ADDRESS:-}
       - EMAIL_OUTLOOK_ACCOUNT_NAME=${EMAIL_OUTLOOK_ACCOUNT_NAME:-}
       - EMAIL_OUTLOOK_DISPLAY_NAME=${EMAIL_OUTLOOK_DISPLAY_NAME:-}
@@ -554,11 +557,11 @@ services:
     build:
       context: ../aisecretary
       dockerfile: Dockerfile
-    image: myopenclaw/aisecretary:v0.2.3
+    image: myopenclaw/aisecretary:v0.2.5
     container_name: aisecretary
     restart: unless-stopped
     ports:
-      - "8000:8000"
+      - "127.0.0.1:8000:8000"
     environment:
       - DATABASE_PATH=/data/transactions.sqlite
       # PPT：deck 只读、PNG 输出可写；路径必须与 hermes 容器内的一致
@@ -569,6 +572,10 @@ services:
       # 连续页合并渲染：省掉重复的 LO 启动，又限制峰值内存（8 页约 318MB）
       - PPT_BATCH_MAX=8
       - PPT_SLICE_ENABLED=1
+      # 听记 → 事务：LLM 抽取（密钥不写死，由根 .env 的 DEEPSEEK_API_KEY 注入）
+      - MINUTES_LLM_API_KEY=${DEEPSEEK_API_KEY:-}
+      - MINUTES_LLM_MODEL=${MINUTES_LLM_MODEL:-deepseek-flash}
+      - MINUTES_DEFAULT_OWNER=${MINUTES_DEFAULT_OWNER:-}
     volumes:
       - ${HOME}/.myagentdata/aisecretary:/data
       - ${HOME}/.hermes/tmp/xdsh:/opt/data/tmp/xdsh:ro

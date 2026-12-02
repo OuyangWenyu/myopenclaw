@@ -470,6 +470,17 @@ ensure_skill_symlink "${HOME}/.hermes/profiles/coder/skills/server-monitoring-di
 # 看得见 /opt/hermes-skills/dws 也不会加载 —— 它们的 skills 目录里没有这条链接。
 ensure_skill_symlink "${HOME}/.hermes/skills/dws" "/opt/hermes-skills/dws" "dws"
 
+# 听记 → 事务库：cron wrapper 与 commit 后置钩子。
+# cron 的 --script 只认 ~/.hermes/scripts/，每次 start.sh 覆盖安装（仓库是版本源）。
+MINUTES_SCRIPTS_DIR="${HOME}/.hermes/scripts"
+mkdir -p "${MINUTES_SCRIPTS_DIR}"
+install -m 644 "${REPO_ROOT}/scripts/qwennote_cycle.py" \
+  "${MINUTES_SCRIPTS_DIR}/qwennote_cycle.py" && \
+  install -m 644 "${REPO_ROOT}/scripts/minutes_ingest_hook.py" \
+  "${MINUTES_SCRIPTS_DIR}/minutes_ingest_hook.py" && \
+  echo "   📜 听记→事务脚本已安装（~/.hermes/scripts/）" || \
+  echo "   ⚠️  听记→事务脚本安装失败"
+
 # 论文清单 skill：唯一一份源码在 skills/paper-queue，道元通过 symlink 复用。
 _PQ_SKILL_LINK="${HOME}/.hermes/profiles/daoyuan/skills/paper-queue"
 _pq_skill_before="$(readlink "${_PQ_SKILL_LINK}" 2>/dev/null || true)"
