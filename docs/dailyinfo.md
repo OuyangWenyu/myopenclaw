@@ -71,13 +71,13 @@ DAILYINFO_MCP_KEY=<dailyinfo keys.json 里的个人 key>
 
 ## 道元私聊全量镜像
 
-除了让 agent 按需查询，道元还会每天 **07:30（北京）** 把当天全部 5 类简报的正文**原样**推到「道元 bot 与用户的飞书私聊」。这是一条 **Hermes no-agent cron**（`dailyinfo-digest`），脚本 stdout 由 Hermes 直接投递，**不经过 LLM**：
+除了让 agent 按需查询，道元还会每天 **07:30（北京）** 把当天全部 6 类简报的正文**原样**推到「道元 bot 与用户的飞书私聊」（`funding` 申报与截止类没有 Discord 出口，2026-12 随 dailyinfo #103 加入镜像）。这是一条 **Hermes no-agent cron**（`dailyinfo-digest`），脚本 stdout 由 Hermes 直接投递，**不经过 LLM**：
 
 ```text
 Hermes cron（30 23 * * * UTC）
   → ~/.hermes/profiles/daoyuan/scripts/dailyinfo_digest.py
   → dailyinfo MCP: list_briefings + get_briefing（跟随 next_cursor 取全文）
-  → stdout（5 类正文）
+  → stdout（6 类正文）
   → Hermes 飞书适配器按 8000 字符自动分片
   → 道元私聊
 ```

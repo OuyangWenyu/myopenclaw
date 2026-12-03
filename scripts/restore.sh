@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # =============================================================
 # restore.sh — 从云盘快照恢复 hermes / openclaw / ~/.myagentdata 数据
-# 用法: ./scripts/restore.sh [hermes|openclaw|data|all] [TIMESTAMP|latest]
+# 用法: ./scripts/restore.sh [hermes|openclaw|claude|data|uptime-kuma|all] [TIMESTAMP|latest]
 # 示例:
 #   ./scripts/restore.sh all latest          # 恢复全部最新快照
 #   ./scripts/restore.sh hermes latest       # 仅恢复 hermes 最新快照
@@ -17,8 +17,8 @@ SERVICE="${1:-all}"
 SNAPSHOT="${2:-latest}"
 
 # ── 参数校验 ─────────────────────────────────────────────────
-if [[ ! "${SERVICE}" =~ ^(hermes|openclaw|claude|data|all)$ ]]; then
-  echo "用法: $0 [hermes|openclaw|claude|data|all] [TIMESTAMP|latest]"
+if [[ ! "${SERVICE}" =~ ^(hermes|openclaw|claude|data|uptime-kuma|all)$ ]]; then
+  echo "用法: $0 [hermes|openclaw|claude|data|uptime-kuma|all] [TIMESTAMP|latest]"
   exit 1
 fi
 
@@ -58,6 +58,7 @@ restore_service() {
     openclaw) dest="${HOME}/.openclaw" ;;
     claude)   dest="${HOME}/.claude" ;;
     data)     dest="${HOME}/.myagentdata" ;;
+    uptime-kuma) dest="${HOME}/.uptime-kuma" ;;
   esac
 
   local src="${BACKUP_ROOT}/${svc}/${snapshot}"
@@ -88,6 +89,11 @@ restore_service() {
   fi
 
   mkdir -p "${dest}"
+  if [[ "${svc}" == "uptime-kuma" ]]; then
+    echo "⏸  停止 uptime-kuma（避免恢复期间写入）..."
+    docker compose stop uptime-kuma >/dev/null 2>&1 || true
+    trap 'docker compose start uptime-kuma >/dev/null 2>&1 || true' EXIT
+  fi
   rsync -a --backup --suffix=".bak" "${src}/" "${dest}/"
   echo "✅ ${svc} 恢复完成 → ${dest}"
   echo "   （原文件已以 .bak 后缀保留）"
@@ -108,6 +114,10 @@ fi
 
 if [[ "${SERVICE}" == "all" || "${SERVICE}" == "data" ]]; then
   restore_service data "${SNAPSHOT}"
+fi
+
+if [[ "${SERVICE}" == "all" || "${SERVICE}" == "uptime-kuma" ]]; then
+  restore_service uptime-kuma "${SNAPSHOT}"
 fi
 
 echo ""

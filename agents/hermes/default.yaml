@@ -33,6 +33,10 @@ env:
   # 或「token 落在 /root」。守卫: tests/test_dws_cli_wiring.py
   DWS_CONFIG_DIR: /opt/dws-config
   DWS_KEYCHAIN_DIR: /opt/dws-config/keychain
+  # 听记 → 事务库：commit 后置钩子的开关与目标（只有默认 profile 跑 autoscan）。
+  MINUTES_INGEST_ENABLED: "${MINUTES_INGEST_ENABLED:-1}"
+  MINUTES_INGEST_URL: "${MINUTES_INGEST_URL:-http://aisecretary:8000}"
+  MINUTES_DEFAULT_OWNER: "${MINUTES_DEFAULT_OWNER:-}"
   # Non-secret Outlook settings. The repo .env is the single source.
   # ortie holds the OAuth token; it is not passed through the environment.
   EMAIL_OUTLOOK_ADDRESS: "${EMAIL_OUTLOOK_ADDRESS:-}"

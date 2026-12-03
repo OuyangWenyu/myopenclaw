@@ -169,6 +169,11 @@ ENV OPENCODE_CONFIG_DIR=/opt/opencode-config
 # 跨容器重建持久化。行内公式不转图（图片整行换行），用 pylatexenc 转 Unicode
 # 文本（\eta → η、\langle → ⟨）；块级仍走图片。
 RUN uv pip install --python /opt/hermes/.venv/bin/python3 matplotlib pylatexenc
+# CJK 公式需要 WenQuanYi Zen Hei（mathtext custom fontset）；base image 今天自带
+# 但它是 :latest（无 pin），显式安装 + 构建期断言，字体消失时构建即失败。
+RUN apt-get update && apt-get install -y --no-install-recommends fonts-wqy-zenhei && \
+    rm -rf /var/lib/apt/lists/* && \
+    /opt/hermes/.venv/bin/python3 -c "from matplotlib import font_manager as fm; fm.findfont('WenQuanYi Zen Hei', fallback_to_default=False); print('CJK font OK')"
 COPY render-formula.py /opt/hermes/scripts/render-formula.py
 ENV MPLCONFIGDIR=/opt/data/.cache/matplotlib
 

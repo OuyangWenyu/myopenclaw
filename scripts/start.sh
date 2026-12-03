@@ -134,7 +134,17 @@ else
     # backup-cron 启动时校验此文件；缺失即拒绝启动。没有它的话，直接用
     # `docker compose up -d backup-cron`（不经本脚本）会让 compose 静默回退到
     # /tmp/myopenclaw-backups —— 备份写进会被系统清理的目录且毫无报错。
-    printf '%s\n' "${BACKUP_ROOT}" > "${BACKUP_ROOT}/.myopenclaw-backup-root"
+    #
+    # 文件名带 -v2：旧名 .myopenclaw-backup-root 在 Google Drive 上可能变成
+    # 幽灵 inode（读 I/O error / 写 Resource deadlock / rm 永久失败），2026-11-30
+    # 实测踩中且原地无法修复，只能换名绕开。旧名仍然「尽力」写一次，好让还没
+    # 更新的旧版 check-cloud-root.sh 也能通过；失败不阻塞（幽灵时必然失败）。
+    # 写入失败不阻塞启动：云端可能对隐藏文件返回 EPERM/幽灵 inode；
+    # 只要 legacy 哨兵可读，容器仍能通过校验（幽灵时由容器日志 fail loud）。
+    if ! printf '%s\n' "${BACKUP_ROOT}" > "${BACKUP_ROOT}/.myopenclaw-backup-root-v2" 2>/dev/null; then
+      echo "   ⚠️  无法写入 v2 备份哨兵（云端权限/幽灵 inode），尝试 legacy 哨兵兼容"
+    fi
+    printf '%s\n' "${BACKUP_ROOT}" > "${BACKUP_ROOT}/.myopenclaw-backup-root" 2>/dev/null || true
 
     # ── 自动推导 GDRIVE_PAPERS_LOCAL_PATH（若 .env 未设置）────
     if [[ -z "${GDRIVE_PAPERS_LOCAL_PATH:-}" ]]; then
@@ -465,6 +475,17 @@ ensure_skill_symlink "${HOME}/.hermes/profiles/coder/skills/server-monitoring-di
 # 链进 ~/.hermes/skills（默认 profile 的 skills 目录）。coder/道元/finance 即使
 # 看得见 /opt/hermes-skills/dws 也不会加载 —— 它们的 skills 目录里没有这条链接。
 ensure_skill_symlink "${HOME}/.hermes/skills/dws" "/opt/hermes-skills/dws" "dws"
+
+# 听记 → 事务库：cron wrapper 与 commit 后置钩子。
+# cron 的 --script 只认 ~/.hermes/scripts/，每次 start.sh 覆盖安装（仓库是版本源）。
+MINUTES_SCRIPTS_DIR="${HOME}/.hermes/scripts"
+mkdir -p "${MINUTES_SCRIPTS_DIR}"
+install -m 644 "${REPO_ROOT}/scripts/qwennote_cycle.py" \
+  "${MINUTES_SCRIPTS_DIR}/qwennote_cycle.py" && \
+  install -m 644 "${REPO_ROOT}/scripts/minutes_ingest_hook.py" \
+  "${MINUTES_SCRIPTS_DIR}/minutes_ingest_hook.py" && \
+  echo "   📜 听记→事务脚本已安装（~/.hermes/scripts/）" || \
+  echo "   ⚠️  听记→事务脚本安装失败"
 
 # 论文清单 skill：唯一一份源码在 skills/paper-queue，道元通过 symlink 复用。
 _PQ_SKILL_LINK="${HOME}/.hermes/profiles/daoyuan/skills/paper-queue"

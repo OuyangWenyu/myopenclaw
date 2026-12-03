@@ -58,6 +58,17 @@ if [[ ! -f "${KUMA_DB}" ]]; then
     fi
 fi
 
+# ── 写库前完整性硬闸 ──────────────────────────────────────────
+# 坏库上继续 INSERT/UPDATE 只会让恢复更难；先 quick_check，失败直接退出。
+DB_CHECK="$(sqlite3 -cmd ".timeout 5000" "${KUMA_DB}" "PRAGMA quick_check;" 2>&1 || true)"
+if [[ "${DB_CHECK}" != "ok" ]]; then
+    echo "❌ Uptime Kuma 数据库完整性检查失败，拒绝写库：" >&2
+    printf '%s\n' "${DB_CHECK}" | head -5 >&2
+    echo "   恢复：scripts/restore.sh uptime-kuma latest（或按 docs/backup.md 处理）" >&2
+    exit 1
+fi
+log "   🩺 数据库完整性检查: ok"
+
 # ── 检查是否有管理员账号 ──────────────────────────────────────
 USER_COUNT=$(sqlite3 "${KUMA_DB}" "SELECT COUNT(*) FROM user;" 2>/dev/null || echo "0")
 if [[ "${USER_COUNT}" -eq 0 ]]; then

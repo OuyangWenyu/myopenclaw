@@ -46,7 +46,7 @@ echo
 
 # 探测脚本：直接在容器里加载**部署中的** adapter，用假 client 跑 send()。
 # 只写单引号安全的形式（整个赋值用单引号包裹，内部一律双引号）。
-PYCODE='import asyncio, importlib.util, inspect, json, os, sys, tempfile, types
+PYCODE='import asyncio, importlib.util, inspect, json, logging, os, sys, tempfile, types
 
 os.environ["HERMES_HOME"] = tempfile.mkdtemp()
 os.environ.pop("FEISHU_MARKDOWN_CARD", None)
@@ -211,7 +211,148 @@ async def main():
     api.requests.clear()
     await adapter.send("oc_probe", "$$\\notacommand{x}$$ 渲染应失败")
     c = api.requests[0][1]
-    print("RESULT formula-fallback", 1 if ("img_fake_upload" not in c and "notacommand" in c) else "0")
+    print("RESULT formula-fallback", 1 if ("img_fake_upload" not in c and "$$" not in c) else "0")
+
+    # ---- LaTeX 归一化：mathtext 不支持的命令必须在渲染前改写 ----
+    print("RESULT normalize-lvert", 1 if A.normalize_latex("\\lvert x\\rvert") == "| x|" else "0")
+    print("RESULT normalize-battery", 1 if (
+        A.normalize_latex("\\tfrac{1}{2}") == "\\frac{1}{2}"
+        and A.normalize_latex("\\boxed{x=1}") == "x=1"
+        and A.normalize_latex("a\\implies b") == "a\\Longrightarrow b"
+        and A.normalize_latex("a\\le b") == "a\\leq b"
+        and A.normalize_latex("\\big( x \\big)") == "( x )"
+        and A.normalize_latex("a\\&b") == "a\\text{&}b"
+        and A.normalize_latex("\\boxed{\\boxed{x}}") == "x"
+    ) else "0")
+
+    # ---- 真实渲染：归一化后的真实会话构造 + CJK 必须出图（无占位方块） ----
+    battery = ["\\lvert x\\rvert", "\\tfrac{1}{2}", "\\boxed{x=1}", "a\\le b",
+               "a\\implies b", "\\big( x \\big)", "\\text{轨道}", "a\\&b",
+               "\\boxed{\\boxed{x}}", "\\text{データ}", "\\text{한국어}",
+               "轨道=1", "\\sqrt{轨道}", "\\mathbf{轨道}",
+               "\\lvert \\text{轨道}(x)\\rvert=\\frac{\\lvert G\\rvert}{\\lvert \\mathrm{Stab}(x)\\rvert}"]
+    rb = await render([A._render_item({"kind": "block", "latex": A.normalize_latex(x)})
+                       for x in battery])
+    print("RESULT render-battery", 1 if (len(rb) == len(battery) and all(x.get("ok") for x in rb)) else "0")
+    print("RESULT render-cjk", 1 if (rb[battery.index("\\text{轨道}")].get("ok")
+          and rb[battery.index("\\text{轨道}")].get("width")) else "0")
+    print("RESULT render-exact-formula", 1 if rb[-1].get("ok") else "0")
+    rr_unsupported = await render([A._render_item({"kind": "block", "latex": "\\underbrace{a+b}_{c}"})])
+    print("RESULT render-unsupported-fails", 1 if (rr_unsupported and rr_unsupported[0].get("ok") is False) else "0")
+    import importlib.util as _ilu
+    _spec = _ilu.spec_from_file_location("_rf", "/opt/hermes/scripts/render-formula.py")
+    _rf = _ilu.module_from_spec(_spec)
+    _spec.loader.exec_module(_rf)
+    _split_cm = "T=25\\text{°C}" in "T=25\\text{°C}" and _rf._mathtext_rc("T=25\\text{°C}").get("mathtext.fontset") == "cm"
+    _split_cjk = _rf._mathtext_rc("\\text{轨道}").get("mathtext.fontset") == "custom"
+    print("RESULT fontset-split", 1 if (_split_cm and _split_cjk) else "0")
+
+    rr_glyph = await render([A._render_item({"kind": "block", "latex": "\\text{\U0001F600}"})])
+    print("RESULT render-dummy-glyph-fails", 1 if (rr_glyph and rr_glyph[0].get("ok") is False
+          and "glyph" in (rr_glyph[0].get("error") or "")) else "0")
+
+    # ---- 表格内行内公式：转换出的竖线必须转义 ----
+    api.requests.clear(); api.image_uploads = 0
+    await adapter.send("oc_probe", "## 表\n\n| 情形 | 值 |\n|---|---|\n| $\\lvert X\\rvert$ | 1 |")
+    try:
+        card = json.loads(api.requests[0][1])
+        md_text = "".join(e.get("content", "") for e in card["body"]["elements"]
+                          if e.get("tag") == "markdown")
+    except Exception:
+        md_text = ""
+    print("RESULT table-pipe-escape", 1 if ("\\|X\\|" in md_text) else "0")
+
+    # ---- 无前导竖线的 GFM 表格（a | b / --- | ---）同样要转义 ----
+    api.requests.clear(); api.image_uploads = 0
+    await adapter.send("oc_probe", "## 表\n\na | b\n--- | ---\n| $\\lvert X\\rvert$ | 1 |")
+    try:
+        card = json.loads(api.requests[0][1])
+        md_text2 = "".join(e.get("content", "") for e in card["body"]["elements"]
+                           if e.get("tag") == "markdown")
+    except Exception:
+        md_text2 = ""
+    print("RESULT table-no-leading-pipe", 1 if ("\\|X\\|" in md_text2) else "0")
+
+    # ---- 文本回退保真：$\dfrac{1}{2}$ 曾静默显示成 "12"、$\binom{n}{k}$ 成 "nk"
+    #      （2026-11-30 review 的生产事故；文本路径必须先归一化 + 结构性改写）----
+    api.requests.clear(); api.image_uploads = 0
+    await adapter.send("oc_probe", "学习率 $\\dfrac{1}{2}$ 与 $\\binom{n}{k}$")
+    try:
+        card = json.loads(api.requests[0][1])
+        md_text3 = "".join(e.get("content", "") for e in card["body"]["elements"]
+                           if e.get("tag") == "markdown")
+    except Exception:
+        md_text3 = ""
+    print("RESULT text-fidelity-inline", 1 if ("1/2" in md_text3 and "C(n,k)" in md_text3
+          and "12" not in md_text3 and "nk" not in md_text3.replace("C(n,k)", "")) else "0")
+
+    api.requests.clear(); api.image_uploads = 0
+    await adapter.send("oc_probe", "## 表\n\n| 式 | 含义 |\n|---|---|\n| $\\dfrac{1}{2}$ | 一半 |")
+    try:
+        card = json.loads(api.requests[0][1])
+        md_text4 = "".join(e.get("content", "") for e in card["body"]["elements"]
+                           if e.get("tag") == "markdown")
+    except Exception:
+        md_text4 = ""
+    print("RESULT text-fidelity-table", 1 if ("1/2" in md_text4 and "12" not in md_text4) else "0")
+
+    # ---- 生产原公式端到端：卡片 + img、无 $$ 源码、无 WARNING ----
+    captured0 = []
+
+    class _C0(logging.Handler):
+        def emit(self, rec):
+            captured0.append(rec.getMessage())
+
+    h0 = _C0(level=logging.WARNING)
+    logging.getLogger().addHandler(h0)
+    try:
+        api.requests.clear(); api.image_uploads = 0
+        r0 = await adapter.send("oc_probe", "统一公式：$$\\lvert \\text{轨道}(x)\\rvert=\\frac{\\lvert G\\rvert}{\\lvert \\mathrm{Stab}(x)\\rvert}$$")
+    finally:
+        logging.getLogger().removeHandler(h0)
+    mt0, content0 = api.requests[0]
+    print("RESULT exact-formula-card", 1 if (mt0 == "interactive" and "img_key" in content0
+          and "$$" not in content0 and not captured0 and r0.success) else "0")
+
+    # ---- 卡片承载不了（>4 表）时必须留 WARNING（否则会静默回落 post 显示源码） ----
+    five_tables = "\n\n".join(["| a | b |\n|---|---|\n| 1 | 2 |"] * 5)
+    captured1 = []
+
+    class _C1(logging.Handler):
+        def emit(self, rec):
+            captured1.append(rec.getMessage())
+
+    h1 = _C1(level=logging.WARNING)
+    logging.getLogger().addHandler(h1)
+    try:
+        api.requests.clear(); api.image_uploads = 0
+        await adapter.send("oc_probe", "## 对比\n\n$$a=b$$\n\n" + five_tables)
+    finally:
+        logging.getLogger().removeHandler(h1)
+    print("RESULT card-abandon-warns", 1 if any("无法承载" in m for m in captured1) else "0")
+
+    # ---- 失败可见性：渲染失败必须打 WARNING，且卡片里不再裸露 $$ 源码 ----
+    captured = []
+
+    class _Capture(logging.Handler):
+        def emit(self, rec):
+            captured.append(rec.getMessage())
+
+    handler = _Capture(level=logging.WARNING)
+    logging.getLogger().addHandler(handler)
+    try:
+        api.requests.clear(); api.image_uploads = 0
+        await adapter.send("oc_probe", "$$\\underbrace{a+b}_{c}$$ 失败样本")
+    finally:
+        logging.getLogger().removeHandler(handler)
+    try:
+        card = json.loads(api.requests[0][1])
+        md_text = "".join(e.get("content", "") for e in card["body"]["elements"]
+                          if e.get("tag") == "markdown")
+    except Exception:
+        md_text = ""
+    print("RESULT warn-on-render-failure", 1 if any("LaTeX" in m for m in captured) else "0")
+    print("RESULT block-fallback-unicode", 1 if ("$$" not in md_text and "a+b" in md_text) else "0")
 
     from gateway.run import GatewayRunner
     from gateway.config import Platform
@@ -227,15 +368,17 @@ asyncio.run(main())
 '
 
 PROBE_TARGET=""
-if [[ -n "$(docker compose ps -q hermes 2>/dev/null)" ]]; then
+# HERMES_IMAGE=... 强制探测指定镜像（部署前验证新镜像；不碰运行中的容器）
+PROBE_IMAGE="${HERMES_IMAGE:-myopenclaw/hermes:latest}"
+if [[ -z "${HERMES_IMAGE:-}" && -n "$(docker compose ps -q hermes 2>/dev/null)" ]]; then
     PROBE_TARGET="运行中的 hermes 容器"
     OUTPUT="$(printf '%s' "${PYCODE}" | docker compose exec -T hermes \
         /opt/hermes/.venv/bin/python3 - 2>/dev/null)" || true
-elif docker image inspect myopenclaw/hermes:latest >/dev/null 2>&1; then
-    PROBE_TARGET="镜像 myopenclaw/hermes:latest（容器未运行）"
+elif docker image inspect "${PROBE_IMAGE}" >/dev/null 2>&1; then
+    PROBE_TARGET="镜像 ${PROBE_IMAGE}（容器未运行或 HERMES_IMAGE 指定）"
     OUTPUT="$(printf '%s' "${PYCODE}" | docker run --rm -i -w /opt/hermes \
         --entrypoint /opt/hermes/.venv/bin/python3 \
-        myopenclaw/hermes:latest - 2>/dev/null)" || true
+        "${PROBE_IMAGE}" - 2>/dev/null)" || true
 else
     PROBE_TARGET="无可探测目标"
     OUTPUT=""
@@ -282,7 +425,23 @@ check "重复公式缓存命中（零重复渲染上传）" 'r formula-cache'
 check "行内公式 → Unicode 文本（不换行）" 'r formula-inline-unicode'
 check "FEISHU_LATEX_INLINE_IMAGE=1 → 行内也嵌图" 'r formula-inline-opt-in'
 check "FEISHU_LATEX_IMAGE=off → 保留源码文本" 'r formula-switch-off'
-check "渲染失败 → 该段回退源码（不丢内容）" 'r formula-fallback'
+check "渲染失败 → 回退可读文本（不丢内容、不裸露 \$\$）" 'r formula-fallback'
+check "\lvert 归一化为竖线（mathtext 不支持）" 'r normalize-lvert'
+check "真实会话构造全部归一化（tfrac/boxed/implies/le/big）" 'r normalize-battery'
+check "归一化后的真实构造全部真渲染成功" 'r render-battery'
+check "CJK 公式用 CJK 字体真渲染（未出占位方块）" 'r render-cjk'
+check "无 mathtext 等价物的构造明确失败（不静默）" 'r render-unsupported-fails'
+check "表格内行内公式的竖线已转义（列结构不被冲散）" 'r table-pipe-escape'
+check "无前导竖线的 GFM 表格同样转义" 'r table-no-leading-pipe'
+check "文本回退保真：行内 dfrac 1/2、binom C(n,k)（不再是 12 / nk）" 'r text-fidelity-inline'
+check "文本回退保真：表格内 dfrac → 1/2（不再是 12）" 'r text-fidelity-table'
+check "生产原公式端到端 → 卡片含 img、无源码、无 WARNING" 'r exact-formula-card'
+check "卡片承载不了时留 WARNING（不静默回落 post）" 'r card-abandon-warns'
+check "原公式归一化后真渲染成功" 'r render-exact-formula'
+check "缺字形（emoji）明确失败（占位方块不再静默出厂）" 'r render-dummy-glyph-fails'
+check "字体选择 split：°C 走 CM / 中文走 CJK 字体" 'r fontset-split'
+check "渲染失败打 WARNING（可观测）" 'r warn-on-render-failure'
+check "块级失败回退 Unicode 文本（不再裸露 \$\$ 源码）" 'r block-fallback-unicode'
 
 echo
 echo "结果: ${PASS} 通过, ${FAIL} 失败"

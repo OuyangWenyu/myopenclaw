@@ -43,12 +43,17 @@ finance profile 使用独立的飞书应用（`FINANCE_FEISHU_APP_ID/SECRET`）�
 
 1. **markdown 命中的回复 → 卡片**：标题分级字号、列表项目符号、**表格真渲染**（每组件 ≤4 表、除表头外 ≤5 行数据 + 分页）；纯文本消息保持 text 不变
 2. **话题（omt_）回复修复（上游 bug）**：缺回复锚点时 bot 在话题里的回复一律 99992402 发送失败，补上锚点后走 `reply_in_thread` 路径
-3. **块级公式 → 图片，行内公式 → Unicode**（2026-10-14；行内 2026-11-10 改版）：`$$...$$` 用 matplotlib mathtext 渲染成图嵌卡片 —— 飞书 IM 消息（post 与卡片同）不渲染公式，这是唯一的真渲染路径。块级 320px 宽等比（上限 1000px）；**行内 `$...$` 转 Unicode 文本**（pylatexenc：`\eta=0.5` → `η=0.5`、`\langle` → `⟨`）—— 行内渲染图是 600px 画布，塞不进聊天行，每个符号都会整行换行（2026-11-10 实测反馈）；转换不可用时保留源码，`FEISHU_LATEX_INLINE_IMAGE=1` 可恢复行内嵌图。公式 hash→image_key 缓存（重启免重复渲染上传）；渲染/上传失败只回退该段源码；货币（"$100 and $200"）不误判
+3. **块级公式 → 图片，行内公式 → Unicode，渲染前先归一化**（2026-10-14；行内 2026-11-10 改版；归一化/CJK/可观测 2026-11-24）：`$$...$$` 用 matplotlib mathtext 渲染成图嵌卡片 —— 飞书 IM 消息（post 与卡片同）不渲染公式，这是唯一的真渲染路径。块级 320px 宽等比（上限 1000px）；**行内 `$...$` 转 Unicode 文本**（pylatexenc：`\eta=0.5` → `η=0.5`、`\langle` → `⟨`）—— 行内渲染图是 600px 画布，塞不进聊天行，每个符号都会整行换行（2026-11-10 实测反馈）；`FEISHU_LATEX_INLINE_IMAGE=1` 可恢复行内嵌图。公式 hash→image_key 缓存（键含渲染参数版本 + **归一化后的** LaTeX；重启免重复渲染上传）；货币（"$100 and $200"）不误判
+   - **渲染前归一化**（mathtext 只支持 LaTeX 子集，原样送会整条解析失败）：`\lvert/\rvert`→`|`、`\lVert/\rVert`→`\Vert`、`\tfrac`→`\frac`、`\implies`→`\Longrightarrow`、`\iff`→`\Longleftrightarrow`、`\le/\ge`→`\leq/\geq`、`\operatorname*`→`\operatorname`、`\boxed{X}`→`X`（平衡括号，嵌套逐层剥）、`\big/\Big/\bigg/\Bigg`（含 l/r/m 变体）→删、`\displaystyle/\limits`→删、`\color{…}`→删命令留内容、`\&`→`\text{&}`（已在 `\text{}` 内则保留 `&`）。没有等价物的 `\underbrace`/`\overbrace`/`\begin{aligned}`/`\\` 保持原样，走可观测降级
+   - **CJK**：公式含 CJK 系字符（中文/假名/谚文/全角标点等）时切 mathtext **custom fontset**（custom fontset 的 `rm/it/bf` 全部用 WenQuanYi Zen Hei —— 裸 CJK 写在数学里也能渲染，代价是 CJK 公式里的拉丁变量直立；符号仍回落 CM）；`°`/`±`/重音拉丁等排版字符仍走 CM（保住 TeX 观感）；字体缺失、或 matplotlib 出现**占位方块**（缺字形替换）一律按渲染失败处理 —— 绝不静默出厂方块。镜像构建期显式安装 `fonts-wqy-zenhei` 并断言字体可见（base 是 `:latest`，无 pin）
+   - **可观测降级**（不再"悄悄显示源码"）：逐 span 失败链 = 图片 → Unicode 文本（`latex_to_unicode`；表格内 `|` 转义为 `\|`）→ 源码；渲染失败 / 图片上传失败（含返回空 key）/ 转换失败 / 卡片承载不了，**每次都有 WARNING**（含 kind、source、归一化后 latex、原因）。已知边界：>4 表格或 >28KB 的卡片仍回落 post（公式显示源码），但会打 WARNING；无 mathtext 等价物的构造走文本回退
+   - **文本回退保真**（2026-12-01）：文本路径（行内/表格内/渲染失败回退）先过 `latex_for_text` —— normalize + 文本专用结构改写（`\frac` 参数含运算符加括号、`\binom{A}{B}`→`C(A,B)`、`\sqrt[N]{X}`→`(X)^(1/N)`、cases/aligned 保行、`\lvert`→`\vert` 保紧凑竖线），再过 pylatexenc。此前 `$\dfrac{1}{2}$` 静默显示成 `12`、`$\binom{n}{k}$` 成 `nk`；结构改写只走文本路径，不进渲染（有断言），公式缓存写盘失败打 WARNING
+   - **表格内公式**：GFM 单元格里的 `$…$`/`$$…$$` 一律转文本并转义竖线（独立 img 会把表格行劈开）；表格分隔行允许省略首尾竖线（`a | b` / `--- | ---`），fenced code 里的"表格/公式"不参与判定
 
 - 开关：`FEISHU_MARKDOWN_CARD` / `FEISHU_LATEX_IMAGE` / `FEISHU_LATEX_INLINE_IMAGE`（compose 透传四个 hermes 服务；前两个默认 on，行内图默认 off）—— 填 `0/off/false/no` 单容器回退（公式开关依赖卡片开关）；`.env` 改后 `up -d` 重建容器生效
 - 降级链：卡片被拒 → post 重试 → 纯文本（永不丢消息；降级打 `[Feishu] Card payload rejected` warning 日志）
-- 已知边界：Card 2.0 需飞书客户端 ≥ 7.20（旧客户端显示升级提示）；>4 个表格的消息保持 post；公式变静态图（不可选中复制，缓存文件在 `~/.myagentdata` 之外的数据卷 `~/.hermes/.cache/feishu-latex.json`）
-- 判据：`bash tests/test-feishu-card-patch.sh` 全绿（27 项）；上游 merge 卡片 PR 后应删补丁并重验
+- 已知边界：Card 2.0 需飞书客户端 ≥ 7.20（旧客户端显示升级提示）；>4 个表格的消息保持 post；公式变静态图（不可选中复制，缓存文件在 `~/.myagentdata` 之外的数据卷 `~/.hermes/.cache/feishu-latex.json`；2026-11-24 缓存键升到 v3，旧条目成孤儿、公式会重渲染一次）
+- 判据：`bash tests/test-feishu-card-patch.sh` 全绿（43 项，可用 `HERMES_IMAGE=<tag>` 在部署前验新镜像）；`uv run --with pytest --with pyyaml --with pylatexenc pytest tests/test_feishu_latex.py -q`（138 项）；上游 merge 卡片 PR 后应删补丁并重验
 - 回滚：环境开关（最快）或 `docker tag myopenclaw/hermes:pre-latex myopenclaw/hermes:latest` + `up -d`（另有 `pre-card` = 完全原始 / `cards-only` = 仅卡片版）
 
 ## Discord（爱码士 coder）

@@ -309,7 +309,7 @@ wheels = [
 
 [[package]]
 name = "myopenclaw"
-version = "0.2.10"
+version = "0.2.11"
 source = { virtual = "." }
 
 [package.dev-dependencies]

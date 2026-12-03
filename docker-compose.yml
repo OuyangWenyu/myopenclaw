@@ -69,6 +69,9 @@ services:
       - FEISHU_APP_SECRET=${FEISHU_APP_SECRET:-}
       - DWS_CONFIG_DIR=/opt/dws-config
       - DWS_KEYCHAIN_DIR=/opt/dws-config/keychain
+      - MINUTES_INGEST_ENABLED=${MINUTES_INGEST_ENABLED:-1}
+      - MINUTES_INGEST_URL=${MINUTES_INGEST_URL:-http://aisecretary:8000}
+      - MINUTES_DEFAULT_OWNER=${MINUTES_DEFAULT_OWNER:-}
       - EMAIL_OUTLOOK_ADDRESS=${EMAIL_OUTLOOK_ADDRESS:-}
       - EMAIL_OUTLOOK_ACCOUNT_NAME=${EMAIL_OUTLOOK_ACCOUNT_NAME:-}
       - EMAIL_OUTLOOK_DISPLAY_NAME=${EMAIL_OUTLOOK_DISPLAY_NAME:-}
@@ -486,6 +489,8 @@ services:
     image: louislam/uptime-kuma:latest
     container_name: uptime-kuma
     restart: unless-stopped
+    # 给 SQLite checkpoint 留时间（Docker 默认 10s 后 SIGKILL）
+    stop_grace_period: 30s
     ports:
       - "${UPTIME_KUMA_PORT:-3001}:3001"
     volumes:
@@ -533,12 +538,21 @@ services:
       - ${HOME}/.myagentdata/repo-scanner:/.myagentdata/repo-scanner:rw
       # hermes 的 cron 活库（executions.db，WAL）同款：父目录 ~/.hermes 保持只读
       - ${HOME}/.hermes/cron:/root/.hermes/cron:rw
+      # Uptime Kuma 的 kuma.db（WAL）：热备读者要写 -shm，必须 rw；
+      # 脚本挂载只读，由 backup-all-docker.sh 调用。
+      # docker.sock 只给 Kuma 热备的 stop/start（跨容器并发读 WAL 会得到坏快照）。
+      - /var/run/docker.sock:/var/run/docker.sock:ro
+      - ${HOME}/.uptime-kuma:/uptime-kuma:rw
+      - ./uptime-kuma/scripts:/uptime-kuma-scripts:ro
       - ${BACKUP_ROOT:-/tmp/myopenclaw-backups}:/backup:rw
       - ./hermes/scripts:/hermes-scripts:ro
       - ./openclaw/scripts:/openclaw-scripts:ro
       - ./claude/scripts:/claude-scripts:ro
       - ./scripts:/scripts:ro
       - ./tdai-memory/scripts:/tdai-scripts:ro
+      # 守卫脚本走挂载而不是烤进镜像：改它（比如 2026-11-30 给哨兵文件换名）
+      # 不必重新 build 镜像就能生效，与其他脚本的挂载方式一致。
+      - ./docker/backup-cron/check-cloud-root.sh:/usr/local/bin/check-cloud-root.sh:ro
     environment:
       - BACKUP_CRON=${BACKUP_CRON:-0 2 * * *}
       - BACKUP_KEEP_DAYS=${BACKUP_KEEP_DAYS:-30}
@@ -551,11 +565,11 @@ services:
     build:
       context: ../aisecretary
       dockerfile: Dockerfile
-    image: myopenclaw/aisecretary:v0.2.3
+    image: myopenclaw/aisecretary:v0.2.5
     container_name: aisecretary
     restart: unless-stopped
     ports:
-      - "8000:8000"
+      - "127.0.0.1:8000:8000"
     environment:
       - DATABASE_PATH=/data/transactions.sqlite
       # PPT：deck 只读、PNG 输出可写；路径必须与 hermes 容器内的一致
@@ -566,6 +580,10 @@ services:
       # 连续页合并渲染：省掉重复的 LO 启动，又限制峰值内存（8 页约 318MB）
       - PPT_BATCH_MAX=8
       - PPT_SLICE_ENABLED=1
+      # 听记 → 事务：LLM 抽取（密钥不写死，由根 .env 的 DEEPSEEK_API_KEY 注入）
+      - MINUTES_LLM_API_KEY=${DEEPSEEK_API_KEY:-}
+      - MINUTES_LLM_MODEL=${MINUTES_LLM_MODEL:-deepseek-flash}
+      - MINUTES_DEFAULT_OWNER=${MINUTES_DEFAULT_OWNER:-}
     volumes:
       - ${HOME}/.myagentdata/aisecretary:/data
       - ${HOME}/.hermes/tmp/xdsh:/opt/data/tmp/xdsh:ro

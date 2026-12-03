@@ -13,7 +13,16 @@ LOGS_DIR="${REPO_ROOT}/logs"
 TEMPLATE="${SCRIPT_DIR}/ai.myopenclaw.collect-agentops.plist.template"
 PLIST_FILE="${LAUNCH_DIR}/ai.myopenclaw.collect-agentops.plist"
 PLIST_PATH="/usr/local/bin:/opt/homebrew/bin:/usr/bin:/bin:/usr/sbin:/sbin"
-PYTHON3="$(which python3 2>/dev/null || echo '/usr/bin/python3')"
+
+# 解释器由共享解析器选：排除 conda 路径（会被整体卸载）、要求 >= 3.10。
+# 不能用 `which python3` —— 2026-11-15 就是它把 anaconda 路径烤进 plist，
+# 卸载后采集静默失败了 11 天。详见 scripts/lib/resolve-python3.sh。
+# shellcheck source=../lib/resolve-python3.sh
+source "${REPO_ROOT}/scripts/lib/resolve-python3.sh"
+if ! PYTHON3="$(resolve_python3)"; then
+    exit 1
+fi
+echo "🐍 解释器: ${PYTHON3}"
 
 # ── 前置检查 ────────────────────────────────────────────────
 if [[ ! -f "${TEMPLATE}" ]]; then
