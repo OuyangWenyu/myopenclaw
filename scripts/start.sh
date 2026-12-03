@@ -43,19 +43,21 @@ if ! grep -q '^GH_TOKEN=.\+' "${REPO_ROOT}/.env" 2>/dev/null; then
   echo "   在 .env 中设置 GH_TOKEN（OuyangWenyu 个人 GitHub 令牌）"
 fi
 
-# ── 检查 YUQUE_TOKEN 是否设置（本机语雀 MCP 服务端用）────────
-# 缺 token 时 yuque-mcp 容器照常 Up，但每夜快照与全部语雀工具静默失败 ——
-# 这里大声警告（不阻断：其余服务不受影响）。
-if ! grep -q '^YUQUE_TOKEN=.\+' "${REPO_ROOT}/.env" 2>/dev/null; then
-  echo "   ⚠️  YUQUE_TOKEN 未设置 — 语雀 MCP 快照/查询将失败"
-  echo "   语雀后台创建只读 token（repo:read + doc:read）后写入 .env"
-fi
+# ── 检查语雀自建模式的前置（仅 --profile embedded-yuque / YUQUE_EMBEDDED=1）──
+# 默认是外部接入（团队服务器 /mcp），既不需要 YUQUE_TOKEN，也不起本地容器（#102）。
+if [[ "${YUQUE_EMBEDDED:-0}" == "1" || "${COMPOSE_PROFILES:-}" == *embedded-yuque* ]]; then
+  # 缺 token 时 yuque-mcp 容器照常 Up，但每夜快照与全部语雀工具静默失败 ——
+  # 这里大声警告（不阻断：其余服务不受影响）。
+  if ! grep -q '^YUQUE_TOKEN=.\+' "${REPO_ROOT}/.env" 2>/dev/null; then
+    echo "   ⚠️  YUQUE_TOKEN 未设置 — 语雀 MCP 快照/查询将失败"
+    echo "   语雀后台创建只读 token（repo:read + doc:read）后写入 .env"
+  fi
 
-# ── 检查 MCP_YUQUE_MCP_API_KEY 是否设置（yuque-mcp 服务端 Bearer key）──
-# 缺 key 时上游行为是**无认证直通**：myopenclaw-net 上任意容器（含可被提示
-# 注入的 agent）都能免鉴权读团队文档。监控只接受 401 探针兜底，这里先警告。
-if ! grep -q '^MCP_YUQUE_MCP_API_KEY=.\+' "${REPO_ROOT}/.env" 2>/dev/null; then
-  echo "   ⚠️  MCP_YUQUE_MCP_API_KEY 未设置 — yuque-mcp 将无认证直通（网内容器可直读团队文档）"
+  # 缺 key 时上游行为是**无认证直通**：myopenclaw-net 上任意容器（含可被提示
+  # 注入的 agent）都能免鉴权读团队文档。监控只接受 401 探针兜底，这里先警告。
+  if ! grep -q '^MCP_YUQUE_MCP_API_KEY=.\+' "${REPO_ROOT}/.env" 2>/dev/null; then
+    echo "   ⚠️  MCP_YUQUE_MCP_API_KEY 未设置 — yuque-mcp 将无认证直通（网内容器可直读团队文档）"
+  fi
 fi
 
 # Read GDRIVE_PAPERS_LOCAL_PATH from .env (can't source directly — cron expressions break bash)
@@ -520,30 +522,12 @@ print('done')
   fi
 fi
 
-# ── 确保 skills 目录存在并安装 paper-fetch ───────────────────────
-install_paper_fetch() {
-  local skills_dir="$1"
-  local label="$2"
-  mkdir -p "${skills_dir}"
-  # Check idempotently: .git exists AND SKILL.md at root (not monorepo subdir)
-  if [[ -d "${skills_dir}/paper-fetch/.git" && -f "${skills_dir}/paper-fetch/SKILL.md" ]]; then
-    echo "   ✅ paper-fetch skill 已存在于 ${label}，跳过安装"
-    return
-  fi
-  echo "   📥 安装 paper-fetch skill 到 ${label}（公开论文 PDF 下载器）..."
-  if [[ -d "${skills_dir}/paper-fetch" ]]; then
-    rm -rf "${skills_dir}/paper-fetch"
-  fi
-  git clone https://github.com/Agents365-ai/paper-fetch.git "${skills_dir}/paper-fetch"
-  # Repo is a monorepo; move inner skill to root if needed
-  if [[ -d "${skills_dir}/paper-fetch/skills/paper-fetch" ]]; then
-    cp -r "${skills_dir}/paper-fetch/skills/paper-fetch/"* "${skills_dir}/paper-fetch/"
-    rm -rf "${skills_dir}/paper-fetch/skills"
-  fi
-  echo "   ✅ paper-fetch 已安装到 ${skills_dir}/paper-fetch"
-}
-install_paper_fetch "${HOME}/.openclaw/skills" "~/.openclaw/skills"
-install_paper_fetch "${HOME}/.hermes/skills" "~/.hermes/skills"
+# ── skills 目录（paper-fetch 已停止安装，见 #95）──────────────────
+# 上游 https://github.com/Agents365-ai/paper-fetch 已不可用：匿名
+# `git ls-remote` 返回 Repository not found，网页 404；而这个 skill 已不再使用。
+# 原先的 install_paper_fetch（函数 + 两处调用）整段删除，只保留目录创建 ——
+# Hermes / OpenClaw 都会往 skills/ 里放东西，先建好省得由容器里的 root 身份创建。
+mkdir -p "${HOME}/.openclaw/skills" "${HOME}/.hermes/skills"
 
 
 # ── 保留论文清单的旧归属签名密钥 ───────────────────────────────────

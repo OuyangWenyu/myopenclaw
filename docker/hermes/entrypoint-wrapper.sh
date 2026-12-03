@@ -620,8 +620,11 @@ if [ "${PROFILE}" != "default" ]; then
     STATE_FILE="${HERMES_HOME}/profiles/${PROFILE}/gateway_state.json"
     mkdir -p "$(dirname "${STATE_FILE}")"
 fi
-if [ ! -f "${STATE_FILE}" ] || ! grep -q '"desired_state"' "${STATE_FILE}" 2>/dev/null; then
-    python3 - "${STATE_FILE}" << 'PYEOF'
+
+ensure_desired_running() {
+    local state_file="$1"
+    [ -f "${state_file}" ] && grep -q '"desired_state"' "${state_file}" 2>/dev/null && return 0
+    python3 - "${state_file}" << 'PYEOF'
 import sys, json, time
 state_file = sys.argv[1]
 try:
@@ -635,23 +638,41 @@ data["timestamp"] = int(time.time())
 with open(state_file, 'w') as f:
     json.dump(data, f)
 PYEOF
-    echo "   🔄 ${PROFILE} desired_state → running"
-fi
+    echo "   🔄 $(basename "$(dirname "${state_file}")") desired_state → running"
+}
 
-# Delete gateway_state.json for OTHER profiles so reconcile doesn't
-# auto-start them in this container. A missing file → prior_state=None →
-# not in _AUTOSTART_STATES → registered but not started. This is safe
-# because other containers' already-running gateways are unaffected by
-# the file deletion (reconcile only matters at boot time).
-if [ -d "${HERMES_HOME}/profiles" ]; then
-    for pdir in "${HERMES_HOME}/profiles"/*/; do
-        pname="$(basename "${pdir}")"
-        [ "${pname}" = "${PROFILE}" ] && continue
-        rm -f "${pdir}/gateway_state.json"
-    done
-fi
-if [ "${PROFILE}" != "default" ]; then
-    rm -f "${HERMES_HOME}/gateway_state.json"
+if [ "${HERMES_POOL:-0}" = "1" ]; then
+    # 池模式：一个容器由根网关 multiplex 服务 profiles/ 下**全部**助手。
+    # 绝不能删兄弟 profile 的 gateway_state.json —— 缺文件 → prior_state=None →
+    # 不自动启动，重启后只剩一个助手在岗、其余静默掉线。反过来：这里给每个带
+    # SOUL.md 标记的 profile 补齐 desired_state=running，让 container_boot
+    # 每次开机都把整池 fold 进根网关。
+    echo "   🧭 池模式：保留全部 profile 的 desired_state"
+    if [ -d "${HERMES_HOME}/profiles" ]; then
+        for pdir in "${HERMES_HOME}/profiles"/*/; do
+            [ -f "${pdir%/}/SOUL.md" ] || continue   # SOUL.md 是 profile 标记
+            ensure_desired_running "${pdir}gateway_state.json"
+        done
+    fi
+    ensure_desired_running "${STATE_FILE}"
+else
+    ensure_desired_running "${STATE_FILE}"
+
+    # Delete gateway_state.json for OTHER profiles so reconcile doesn't
+    # auto-start them in this container. A missing file → prior_state=None →
+    # not in _AUTOSTART_STATES → registered but not started. This is safe
+    # because other containers' already-running gateways are unaffected by
+    # the file deletion (reconcile only matters at boot time).
+    if [ -d "${HERMES_HOME}/profiles" ]; then
+        for pdir in "${HERMES_HOME}/profiles"/*/; do
+            pname="$(basename "${pdir}")"
+            [ "${pname}" = "${PROFILE}" ] && continue
+            rm -f "${pdir}/gateway_state.json"
+        done
+    fi
+    if [ "${PROFILE}" != "default" ]; then
+        rm -f "${HERMES_HOME}/gateway_state.json"
+    fi
 fi
 
 # ── Profile-scoped gateway isolation（2026-10-12 加固）──────────
@@ -679,7 +700,12 @@ GW_SVC_ROOT="${GW_SVC_ROOT:-/run/service}"
 GW_SWEEP_PASSES="${GW_SWEEP_PASSES:-8}"
 GW_SWEEP_INTERVAL="${GW_SWEEP_INTERVAL:-20}"
 GW_SWEEP_WAIT="${GW_SWEEP_WAIT:-900}"
-if [ -x "${S6_SVC}" ]; then
+if [ "${HERMES_POOL:-0}" = "1" ]; then
+  # 池模式：本容器由根网关 multiplex 服务 profiles/ 下全部 profile，
+  # 「只留本 profile」的清扫会杀掉兄弟 profile 的槽位（并把它们留在 down），
+  # 与池拓扑正相反 —— 整段跳过，槽位交给 container_boot fold。
+  echo "   🧭 池模式：跳过 gateway 隔离清扫（根网关服务 profiles/ 下全部 profile）"
+elif [ -x "${S6_SVC}" ]; then
   (
     S6_SVSTAT="${S6_SVC%/*}/s6-svstat"
     echo "   🧭 gateway 隔离开始（本容器 profile=${HERMES_PROFILE}）"

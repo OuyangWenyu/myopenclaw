@@ -12,8 +12,10 @@ import os
 import stat
 import subprocess
 import sys
+from concurrent.futures import ThreadPoolExecutor
 from datetime import date, timedelta
 from pathlib import Path
+from threading import Barrier
 
 import pytest
 import yaml
@@ -59,7 +61,7 @@ def test_bind_defaults_keep_chat_scopes_and_drop_personal_keys() -> None:
     assert "DEEPSEEK_API_KEY" in env_keys
     assert "GLM_API_KEY" in env_keys
     assert "FEISHU_APP_SECRET" in env_keys
-    assert defaults["container"]["memory"] == "2G"
+    assert defaults["container"]["memory"] == "4G"
     assert defaults["container"]["cpus"] == "1.0"
 
 
@@ -88,79 +90,6 @@ def _credential(**overrides: str):
     return bind_agent.Credential(**values)
 
 
-def test_materialize_writes_local_memory_and_hides_the_secret(tmp_path: Path) -> None:
-    """The agent home keeps local memory, and the secret stays out of bind.json."""
-    bind_agent = _load()
-    result = bind_agent.materialize(
-        tmp_path,
-        _credential(),
-        model_env={"DEEPSEEK_API_KEY": "sk-test", "GLM_API_KEY": "glm-test"},
-    )
-
-    config = yaml.safe_load(
-        (result.home / "profiles" / "owner" / "config.yaml").read_text(encoding="utf-8")
-    )
-    assert config["memory"]["provider"] == "local"
-    assert config["memory"]["memory_enabled"] is True
-    assert config["model"]["default"] == "deepseek-flash"
-
-    # New agents are born with the DeepSeek voice capability.
-    assert config["tts"]["provider"] == "deepseek"
-    assert config["stt"]["provider"] == "deepseek"
-    assert config["voice"]["auto_tts"] is True
-    assert config["tts"]["providers"]["deepseek"]["env_passthrough"] == ["DEEPSEEK_API_KEY"]
-    assert config["stt"]["providers"]["deepseek"]["env_passthrough"] == ["DEEPSEEK_API_KEY"]
-
-    env_path = result.home / ".env"
-    env_text = env_path.read_text(encoding="utf-8")
-    assert "FEISHU_APP_SECRET=secret-value" in env_text
-    assert "FEISHU_ALLOWED_USERS=ou_scanner" in env_text
-    assert stat.S_IMODE(env_path.stat().st_mode) == 0o600
-
-    bind_text = (result.home / "bind.json").read_text(encoding="utf-8")
-    assert "secret-value" not in bind_text
-    assert "cli_test" in bind_text
-    assert result.home.name != ".hermes"
-
-
-def test_materialize_refuses_a_missing_open_id(tmp_path: Path) -> None:
-    """No open_id means no directory. Pairing mode is not a fallback."""
-    bind_agent = _load()
-    with pytest.raises(bind_agent.BindError):
-        bind_agent.materialize(
-            tmp_path,
-            _credential(open_id=""),
-            model_env={"DEEPSEEK_API_KEY": "sk-test", "GLM_API_KEY": "glm-test"},
-        )
-    assert list(tmp_path.iterdir()) == []
-
-
-def test_materialize_refuses_when_the_model_key_is_missing(tmp_path: Path) -> None:
-    """An agent without the primary model key would connect and then fail every turn."""
-    bind_agent = _load()
-    with pytest.raises(bind_agent.BindError):
-        bind_agent.materialize(
-            tmp_path,
-            _credential(),
-            model_env={"GLM_API_KEY": "glm-test"},
-        )
-    assert not (tmp_path / "compose.yml").exists()
-    assert [path for path in tmp_path.iterdir() if path.is_dir()] == []
-
-
-def test_rescan_of_an_existing_app_needs_no_model_key(tmp_path: Path) -> None:
-    """The home already holds the key; re-scanning the same app must still work."""
-    bind_agent = _load()
-    first = bind_agent.materialize(
-        tmp_path,
-        _credential(),
-        model_env={"DEEPSEEK_API_KEY": "sk-test", "GLM_API_KEY": "glm-test"},
-    )
-    again = bind_agent.materialize(tmp_path, _credential(), model_env={})
-    assert again.created is False
-    assert again.home == first.home
-
-
 def test_cli_reports_a_missing_model_key_without_a_traceback(tmp_path: Path) -> None:
     """The scan wrapper prints stderr verbatim; a traceback would bury the reason."""
     env_file = tmp_path / "model.env"
@@ -169,9 +98,11 @@ def test_cli_reports_a_missing_model_key_without_a_traceback(tmp_path: Path) -> 
         [
             sys.executable,
             "scripts/bind_agent.py",
-            "--materialize-stdin",
+            "--materialize-profile",
             "--root",
-            str(tmp_path / "agents"),
+            str(tmp_path / "pool"),
+            "--profile-id",
+            "aabbccdd",
             "--env-file",
             str(env_file),
         ],
@@ -191,48 +122,6 @@ def test_cli_reports_a_missing_model_key_without_a_traceback(tmp_path: Path) -> 
     assert "DEEPSEEK_API_KEY" in completed.stderr
     assert "Traceback" not in completed.stderr
     assert "secret-value" not in completed.stdout + completed.stderr
-
-
-def test_materialize_does_not_create_a_second_home_for_the_same_app(
-    tmp_path: Path,
-) -> None:
-    """One Feishu app id maps to one agent directory."""
-    bind_agent = _load()
-    model_env = {"DEEPSEEK_API_KEY": "sk-test", "GLM_API_KEY": "glm-test"}
-    first = bind_agent.materialize(tmp_path, _credential(), model_env=model_env)
-    second = bind_agent.materialize(tmp_path, _credential(), model_env=model_env)
-    homes = [path for path in tmp_path.iterdir() if path.is_dir()]
-    assert homes == [first.home]
-    assert second.home == first.home
-    assert second.created is False
-
-
-def test_compose_mounts_only_the_agent_home_and_publishes_no_port(
-    tmp_path: Path,
-) -> None:
-    """The generated file cannot attach the personal Hermes home or a host port."""
-    bind_agent = _load()
-    result = bind_agent.materialize(
-        tmp_path,
-        _credential(),
-        model_env={"DEEPSEEK_API_KEY": "sk-test", "GLM_API_KEY": "glm-test"},
-    )
-    document = yaml.safe_load(result.compose_text)
-    assert document["name"] == "hermes-bind"
-    service = document["services"][f"hermes-bind-{result.agent_id}"]
-    assert "ports" not in service
-    assert "ports" not in document
-    assert service["deploy"]["resources"]["limits"]["memory"] == "2G"
-    assert service["volumes"] == [
-        f"{result.home}:/opt/data",
-        "email-config-none:/opt/data/.config/himalaya",
-        "email-tokens-none:/opt/data/.config/ortie",
-    ]
-    assert "secret-value" not in result.compose_text
-    assert ".hermes:" not in result.compose_text
-    assert document["networks"]["myopenclaw-net"]["external"] is True
-    assert document["networks"]["myopenclaw-net"]["name"] == "myopenclaw_myopenclaw-net"
-    assert (tmp_path / "compose.yml").read_text(encoding="utf-8") == result.compose_text
 
 
 def test_register_app_options_are_create_only_and_chat_only() -> None:
@@ -408,67 +297,8 @@ def test_hermes_backup_keeps_bound_agents_and_drops_env(tmp_path: Path) -> None:
     assert compose.index(mount) > compose.index("\n  backup-cron:")
 
 
-def test_apply_credential_plans_compose_up_without_starting_it(tmp_path: Path) -> None:
-    """A scanned credential becomes a home and a compose command. Docker stays idle."""
-    env_file = tmp_path / "model.env"
-    env_file.write_text(
-        "DEEPSEEK_API_KEY=sk-test\nGLM_API_KEY=glm-test\nGH_TOKEN=do-not-copy\n",
-        encoding="utf-8",
-    )
-    root = tmp_path / "agents"
-    credential = {
-        "client_id": "cli_test",
-        "client_secret": "secret-value",
-        "open_id": "ou_scanner",
-        "tenant_brand": "feishu",
-    }
-    completed = _apply_credential(root, env_file, credential)
-    assert completed.returncode == 0, completed.stderr
-    assert "secret-value" not in completed.stdout + completed.stderr
-    record = json.loads(completed.stdout)
-    home = root / record["agent_id"]
-    config = yaml.safe_load(
-        (home / "profiles" / "owner" / "config.yaml").read_text(encoding="utf-8")
-    )
-    assert config["memory"]["provider"] == "local"
-    env_path = home / ".env"
-    assert stat.S_IMODE(env_path.stat().st_mode) == 0o600
-    env_text = env_path.read_text(encoding="utf-8")
-    assert "FEISHU_APP_SECRET=secret-value" in env_text
-    assert "GH_TOKEN" not in env_text
-    assert record["container_name"] == f"hermes-bind-{record['agent_id']}"
-    assert record["up_command"] == [
-        "docker",
-        "compose",
-        "-f",
-        str(root / "compose.yml"),
-        "-p",
-        "hermes-bind",
-        "up",
-        "-d",
-        record["container_name"],
-    ]
-
-    again = _apply_credential(root, env_file, credential)
-    assert again.returncode == 0, again.stderr
-    assert json.loads(again.stdout)["agent_id"] == record["agent_id"]
-    assert [path for path in root.iterdir() if path.is_dir()] == [home]
-
-    ready = subprocess.run(
-        ["node", "scripts/feishu_register_app.mjs", "--render-ready"],
-        cwd=REPO_ROOT,
-        check=False,
-        capture_output=True,
-        text=True,
-    )
-    assert ready.returncode == 0, ready.stderr
-    assert "已连上，可以私聊" in ready.stdout
-    assert "client_secret" not in ready.stdout
-    assert "secret-value" not in ready.stdout
-
-
 def _apply_credential(
-    root: Path, env_file: Path, credential: dict
+    root: Path, env_file: Path, credential: dict, *, profile_id: str, owner_id: str
 ) -> subprocess.CompletedProcess[str]:
     """Run the public dry-run entry. It must not execute docker compose."""
     return subprocess.run(
@@ -480,6 +310,10 @@ def _apply_credential(
             str(root),
             "--env-file",
             str(env_file),
+            "--owner-id",
+            owner_id,
+            "--profile-id",
+            profile_id,
             "--dry-run",
         ],
         cwd=REPO_ROOT,
@@ -487,4 +321,143 @@ def _apply_credential(
         capture_output=True,
         text=True,
         check=False,
+        # runBinder 默认用 `uv run ... python3`；Windows 上没有 python3.exe，
+        # 指到当前解释器（同时保证 PyYAML 已在环境里）。
+        env={**os.environ, "AGENT_BIND_PYTHON": sys.executable},
     )
+
+
+def test_apply_credential_creates_one_pool_profile(tmp_path: Path) -> None:
+    """The scan wrapper lands the assistant as a profile of the owner's pool."""
+    env_file = tmp_path / "model.env"
+    env_file.write_text("DEEPSEEK_API_KEY=sk-test\n", encoding="utf-8")
+    completed = _apply_credential(
+        tmp_path / "agents",
+        env_file,
+        {
+            "client_id": "cli_test",
+            "client_secret": "secret-value",
+            "open_id": "ou_scanner",
+            "tenant_brand": "feishu",
+        },
+        profile_id="aabbccdd",
+        owner_id="owner1",
+    )
+    assert completed.returncode == 0, completed.stderr
+    assert "secret-value" not in completed.stdout + completed.stderr
+    record = json.loads(completed.stdout)
+    assert record["profile"] == "aabbccdd"
+    assert record["container_name"] == "hermes-pool-owner1"
+    profile = tmp_path / "agents" / "owner1" / "profiles" / "aabbccdd"
+    assert (profile / "config.yaml").is_file()
+    assert (profile / ".env").is_file()
+    assert (profile / "SOUL.md").is_file()
+
+
+# ── Layout C: one container, one home, many profiles, one multiplex gateway ──
+
+
+def test_pool_profile_keeps_everything_under_profiles(tmp_path: Path) -> None:
+    """One assistant = one profile; nothing of it lands in the home root."""
+    bind_agent = _load()
+    record = bind_agent.materialize_profile(
+        tmp_path,
+        _credential(),
+        model_env={"DEEPSEEK_API_KEY": "sk-test", "GLM_API_KEY": "glm-test"},
+        profile_id="aabbccdd",
+        create_home=True,
+    )
+
+    profile = tmp_path / "profiles" / "aabbccdd"
+    assert record["profile"] == "aabbccdd"
+    assert record["profile_dir"] == str(profile)
+    for name in (".env", "SOUL.md", "config.yaml", "gateway_state.json"):
+        assert (profile / name).is_file(), name
+
+    # 容器级文件对所有 profile 可见，助手自己的东西一个都不许落在根上
+    assert not (tmp_path / ".env").exists()
+    assert not (tmp_path / "config.yaml").exists()
+    assert not (tmp_path / "bind.json").exists()
+
+    config = yaml.safe_load((profile / "config.yaml").read_text(encoding="utf-8"))
+    # 池里由 host 的多路复用网关服务，profile 自己不许 standalone（那是 #96 的冲突源）
+    assert "gateway" not in config
+    assert config["_config_version"] == 52
+    assert config["memory"]["provider"] == "builtin"
+    assert config["platforms"]["api_server"]["enabled"] is False
+
+    env_path = profile / ".env"
+    env_text = env_path.read_text(encoding="utf-8")
+    assert "FEISHU_APP_ID=cli_test" in env_text
+    assert "FEISHU_APP_SECRET=secret-value" in env_text
+    assert "DEEPSEEK_API_KEY=sk-test" in env_text
+    # defaults.yaml 里写的是 owner（布局 A），池里必须跟着 profile 名走
+    assert "HERMES_PROFILE=aabbccdd" in env_text
+    if os.name != "nt":
+        # Windows 的 chmod 只切只读位，POSIX 权限只能在类 Unix 上验证
+        assert stat.S_IMODE(env_path.stat().st_mode) == 0o600
+
+    state = json.loads((profile / "gateway_state.json").read_text(encoding="utf-8"))
+    # container_boot 只 fold desired_state=running 的 profile
+    assert state["desired_state"] == "running"
+    assert (profile / "SOUL.md").read_text(encoding="utf-8").strip()
+
+
+def test_pool_profile_refuses_duplicates_and_one_app_twice(tmp_path: Path) -> None:
+    """Two profiles may not share an id, nor poll the same Feishu app."""
+    bind_agent = _load()
+    model_env = {"DEEPSEEK_API_KEY": "sk-test"}
+    bind_agent.materialize_profile(
+        tmp_path, _credential(), model_env=model_env, profile_id="aabbccdd", create_home=True
+    )
+
+    with pytest.raises(bind_agent.BindError, match="already exists"):
+        bind_agent.materialize_profile(
+            tmp_path, _credential(client_id="cli_other"), model_env=model_env, profile_id="aabbccdd"
+        )
+    with pytest.raises(bind_agent.BindError, match="Feishu app already belongs"):
+        bind_agent.materialize_profile(
+            tmp_path, _credential(), model_env=model_env, profile_id="11223344"
+        )
+
+    profiles = [path.name for path in (tmp_path / "profiles").iterdir() if path.is_dir()]
+    assert profiles == ["aabbccdd"]
+
+
+def test_pool_profile_rejects_a_bad_id_and_a_missing_home(tmp_path: Path) -> None:
+    """Ids are 8 hex chars; a pool home must exist before a profile is added."""
+    bind_agent = _load()
+    model_env = {"DEEPSEEK_API_KEY": "sk-test"}
+    with pytest.raises(bind_agent.BindError, match="invalid assistant id"):
+        bind_agent.materialize_profile(
+            tmp_path, _credential(), model_env, profile_id="owner"
+        )
+    with pytest.raises(bind_agent.BindError, match="pool home is missing"):
+        bind_agent.materialize_profile(
+            tmp_path / "absent", _credential(), model_env, profile_id="aabbccdd"
+        )
+
+
+def test_pool_compose_runs_one_multiplex_gateway(tmp_path: Path) -> None:
+    """One service, one root gateway, no container-level credentials."""
+    bind_agent = _load()
+    owner_id = "0" * 32
+    document = yaml.safe_load(
+        bind_agent.pool_compose_document(
+            tmp_path, bind_agent.load_defaults(), owner_id=owner_id, memory="4g"
+        )
+    )
+
+    assert document["name"] == f"hermes-pool-{owner_id}"
+    (service,) = document["services"].values()
+    # --replace：重启后根网关接管整个 home，把它服务的所有 bot 一起连回来
+    assert service["command"] == "gateway run --replace"
+    # 凭据按 profile 放；容器级 env_file 会让 root 网关抢走某个助手 app_id
+    assert "env_file" not in service
+    assert "HERMES_PROFILE" not in service["environment"]
+    # wrapper 靠它保留整池 desired_state、跳过「只留本 profile」的清扫
+    assert service["environment"]["HERMES_POOL"] == "1"
+    assert service["volumes"][0] == f"{tmp_path}:/opt/data"
+    assert service["deploy"]["resources"]["limits"]["memory"] == "4g"
+    assert service["logging"]["driver"] == "local"
+    assert service["labels"]["com.myopenclaw.pool-owner"] == owner_id

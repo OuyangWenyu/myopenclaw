@@ -13,6 +13,9 @@ import { spawn, spawnSync } from "node:child_process";
 import fs from "node:fs";
 import http from "node:http";
 import { createRequire } from "node:module";
+import { createInterface } from "node:readline";
+import { randomUUID } from "node:crypto";
+import { MAX_PROOF_ATTEMPTS, waitForScanOwner } from "./feishu_scan_owner.mjs";
 import os from "node:os";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
@@ -23,34 +26,39 @@ const LOOPBACK_HOST = "127.0.0.1";
 const BIND_PORT = 8766;
 
 // How long to wait for the Feishu websocket before giving up.
-const CONNECT_TIMEOUT_MS = 90_000;
+// A pool cold start (first container on a host, profile materialisation, then the
+// Feishu websocket) can take well over 90 s; timing out early fails a creation
+// whose container is already healthy. Override per host when needed.
+const CONNECT_TIMEOUT_MS = Number(
+  process.env.AGENT_ASSISTANT_CONNECT_TIMEOUT_MS || 180_000,
+);
 const CONNECT_POLL_MS = 2_000;
 const CONNECT_PATTERN = /connected to wss:\/\//;
 // Keep the result page reachable long enough to read it.
 const READY_HOLD_MS = 10 * 60 * 1000;
 const FAILURE_HOLD_MS = 60 * 1000;
 
+function runBinder(args, options = {}) {
+  const python = process.env.AGENT_BIND_PYTHON;
+  const command = python || "uv";
+  const prefix = python ? [] : ["run", "--with", "pyyaml", "python3"];
+  return spawnSync(command, [...prefix, "scripts/bind_agent.py", ...args], {
+    cwd: repoRoot,
+    encoding: "utf8",
+    ...options,
+  });
+}
+
 /**
  * Load the registerApp options from the committed defaults file.
  *
  * @returns {object} Options without the QR callback, which this process adds.
  */
-function loadOptions() {
-  const result = spawnSync(
-    "uv",
-    [
-      "run",
-      "--with",
-      "pyyaml",
-      "python3",
-      "scripts/bind_agent.py",
-      "--print-register-options",
-    ],
-    { cwd: repoRoot, encoding: "utf8" },
-  );
+function loadOptions(timeout) {
+  const result = runBinder(["--print-register-options"], { timeout });
   if (result.status !== 0) {
     process.stderr.write(result.stderr || "failed to load register options\n");
-    process.exit(result.status || 1);
+    throw new Error("register_options_unavailable");
   }
   return JSON.parse(result.stdout);
 }
@@ -265,24 +273,48 @@ async function waitForConnection(container, options = {}) {
 }
 
 /**
- * Stop the one container this bind started.
+ * Read the pool gateway's runtime status (``gateway_state.json``).
  *
- * @param {{container_name: string, compose_file: string}} record
- * @returns {{ok: boolean, text: string}}
+ * A multiplex gateway publishes ``served_profiles`` there (gateway/status.py
+ * writes gateway_state.json; run_adapters._record_served_profiles fills the
+ * list), so this is the authoritative "is my profile being served" signal.
+ * Per-profile state files no longer exist in a pool.
+ *
+ * @param {string} container Pool container name.
+ * @returns {{ok: boolean, state?: object, reason?: string}}
  */
-function stopContainer(record) {
+function readPoolState(container) {
   const result = spawnSync(
     "docker",
-    [
-      "compose",
-      "-f",
-      record.compose_file,
-      "-p",
-      "hermes-bind",
-      "stop",
-      record.container_name,
-    ],
-    { encoding: "utf8" },
+    ["exec", container, "cat", "/opt/data/gateway_state.json"],
+    { encoding: "utf8", timeout: 10000 },
+  );
+  if (result.status !== 0) {
+    return { ok: false, reason: "gateway_state.json unreadable" };
+  }
+  try {
+    return { ok: true, state: JSON.parse(result.stdout) };
+  } catch {
+    return { ok: false, reason: "gateway_state.json malformed" };
+  }
+}
+
+/**
+ * Ask the host gateway to start serving one profile right away.
+ *
+ * Without this the host picks the profile up on its next 30 s rescan. A
+ * non-zero exit is not fatal — the rescan still gets there, just slower.
+ *
+ * @param {string} container Pool container name.
+ * @param {string} profileId 8-hex profile name.
+ * @param {number} [timeout]
+ * @returns {{ok: boolean, text: string}}
+ */
+function registerProfile(container, profileId, timeout) {
+  const result = spawnSync(
+    "docker",
+    ["exec", container, "hermes", "-p", profileId, "gateway", "start"],
+    { encoding: "utf8", timeout: timeout || 30000 },
   );
   return {
     ok: result.status === 0,
@@ -291,33 +323,99 @@ function stopContainer(record) {
 }
 
 /**
- * Ask bind_agent.py to record the failure in bind.json.
+ * Wait until the host gateway serves this profile and its Feishu link is up.
  *
- * @param {{agent_id: string, compose_file: string}} record
- * @param {string} reason
- * @returns {boolean} Whether bind.json was updated.
+ * The multiplex gateway publishes ``served_profiles`` plus one entry per
+ * profile and platform, e.g. ``"aaaa1111:feishu": {"state": "connected"}``
+ * (observed on a live pool). ``state`` is ``connected`` / ``retrying`` / ...,
+ * so this is exact per-profile evidence — a container-wide log grep cannot tell
+ * one assistant's websocket from another's.
+ *
+ * @param {string} container Pool container name.
+ * @param {string} profileId 8-hex profile name.
+ * @param {{timeoutMs?: number, intervalMs?: number}} [options]
+ * @returns {Promise<{ok: boolean, reason: string, served: boolean, platform: string}>}
  */
-function markFailed(record, reason) {
+async function waitForPoolProfile(container, profileId, options = {}) {
+  const timeoutMs = Number(options.timeoutMs ?? CONNECT_TIMEOUT_MS);
+  const intervalMs = Number(options.intervalMs ?? CONNECT_POLL_MS);
+  const deadline = Date.now() + timeoutMs;
+  const platformKey = profileId === "default" ? "feishu" : `${profileId}:feishu`;
+  let reason = "profile is not served by the pool gateway within timeout";
+  let served = false;
+  let platform = "absent";
+  for (;;) {
+    const state = readPoolState(container);
+    served = Boolean(
+      state.ok &&
+        Array.isArray(state.state?.served_profiles) &&
+        state.state.served_profiles.includes(profileId),
+    );
+    platform = (state.ok && state.state?.platforms?.[platformKey]?.state) || "absent";
+    if (served && platform === "connected") {
+      return { ok: true, reason: "", served, platform };
+    }
+    if (served) {
+      reason = `served but ${platformKey} is ${platform}`;
+    } else if (state.reason) {
+      reason = state.reason;
+    }
+    const remaining = deadline - Date.now();
+    if (remaining <= 0) {
+      return { ok: false, reason, served, platform };
+    }
+    await sleep(Math.min(intervalMs, remaining));
+  }
+}
+
+/**
+ * Stop the one container this bind started.
+ *
+ * @param {{container_name: string, compose_file: string}} record
+ * @returns {{ok: boolean, text: string}}
+ */
+function stopContainer(record, timeout) {
   const result = spawnSync(
-    "uv",
+    "docker",
     [
-      "run",
-      "--with",
-      "pyyaml",
-      "python3",
-      "scripts/bind_agent.py",
-      "--mark-failed",
+      "compose",
+      "-f",
+      record.compose_file,
+      "-p",
+      record.compose_project || "hermes-bind",
+      "stop",
+      record.container_name,
+    ],
+    { encoding: "utf8", timeout },
+  );
+  return {
+    ok: result.status === 0,
+    text: `${result.stdout || ""}${result.stderr || ""}`,
+  };
+}
+
+/**
+ * Ask bind_agent.py to stop folding this profile and record why it failed.
+ *
+ * @param {{home: string, profile: string}} record
+ * @param {string} reason
+ * @returns {boolean} Whether the profile state was updated.
+ */
+function markFailed(record, reason, timeout) {
+  const result = runBinder(
+    [
+      "--mark-profile-failed",
       "--root",
-      path.dirname(record.compose_file),
-      "--agent-id",
-      record.agent_id,
+      record.home,
+      "--profile-id",
+      record.profile,
       "--reason",
       reason,
     ],
-    { cwd: repoRoot, encoding: "utf8" },
+    { timeout },
   );
   if (result.status !== 0) {
-    process.stderr.write(result.stderr || "failed to mark bind.json\n");
+    process.stderr.write(result.stderr || "failed to mark the profile\n");
     return false;
   }
   return true;
@@ -419,25 +517,65 @@ function listen(url, host, port) {
  * @param {{root: string, envFile: string, dryRun: boolean, credential: object}} request
  * @returns {object} Public launch record from ``bind_agent.py``.
  */
+function launchFailure(reason, result) {
+  const diagnostic = new Error(reason);
+  diagnostic.code = reason;
+  diagnostic.exit = Number.isInteger(result.status) ? result.status : undefined;
+  const stderr = String(result.stderr || "");
+  const hints = [
+    ["app_already_bound", /app already belongs to an assistant/i],
+    ["assistant_path_conflict", /assistant directory (?:already exists|is being prepared)/i],
+    ["binder_missing_key", /DEEPSEEK_API_KEY is required/i],
+    ["binder_input_invalid", /must not contain the app secret|contains a newline|invalid creation ID/i],
+    ["binder_dependency_missing", /ModuleNotFoundError|voice capability module is missing/i],
+    ["compose_network_missing", /network .*not found|declared as external.*could not be found/i],
+    ["compose_image_missing", /no such image|image .*not found|pull access denied/i],
+    ["compose_invalid", /unknown flag|unknown command|invalid compose|services must be a mapping/i],
+    ["compose_name_conflict", /already in use|name conflict/i],
+    ["compose_mount_failed", /invalid mount|mounts denied|OCI runtime|failed to create shim/i],
+    ["compose_socket_failed", /cannot connect to the Docker daemon|error during connect/i],
+    ["disk_full", /no space left on device/i],
+    ["permission_denied", /permission denied|operation not permitted/i],
+    ["file_missing", /No such file or directory|FileNotFoundError/i],
+  ];
+  const osError = result.error?.code;
+  diagnostic.hint = ["ENOENT", "EACCES", "EPERM", "ETIMEDOUT", "EINVAL", "EBADF", "ENOBUFS"]
+    .includes(osError) ? osError : hints.find(([, pattern]) => pattern.test(stderr))?.[0];
+  return diagnostic;
+}
+
 function applyCredential(request) {
-  const result = spawnSync(
-    "uv",
+  const ownerId = request.ownerId;
+  const profileId = request.profileId || String(request.creationId || "").slice(0, 8);
+  if (!ownerId || !/^[a-zA-Z0-9_-]{1,40}$/.test(ownerId)) {
+    const error = new Error("invalid pool owner id");
+    error.code = "invalid_pool_owner";
+    throw error;
+  }
+  if (!/^[a-f0-9]{8}$/.test(profileId)) {
+    const error = new Error("invalid assistant id");
+    error.code = "invalid_profile_id";
+    throw error;
+  }
+  // 一个 owner 一个池容器：home 在 <root>/<owner>，加 profile 不影响同池其他助手。
+  const poolHome = path.join(request.root, ownerId);
+  const result = runBinder(
     [
-      "run",
-      "--with",
-      "pyyaml",
-      "python3",
-      "scripts/bind_agent.py",
-      "--materialize-stdin",
+      "--materialize-profile",
       "--root",
-      request.root,
+      poolHome,
+      "--profile-id",
+      profileId,
+      "--owner-id",
+      ownerId,
       "--env-file",
       request.envFile,
+      "--create-pool-home",
     ],
     {
-      cwd: repoRoot,
       input: JSON.stringify(request.credential),
-      encoding: "utf8",
+      timeout: request.timeout,
+      ...(request.guardFd ? { stdio: ["pipe", "pipe", "pipe", request.guardFd] } : {}),
     },
   );
   const secret = request.credential.client_secret || "";
@@ -449,20 +587,44 @@ function applyCredential(request) {
   }
   if (result.status !== 0) {
     process.stderr.write(result.stderr || "materialize failed\n");
-    const error = new Error("materialize failed");
-    error.code = "materialize_failed";
-    throw error;
+    throw launchFailure("materialize_failed", result);
   }
-  const record = JSON.parse(result.stdout);
+  let record;
+  try {
+    record = JSON.parse(result.stdout);
+  } catch {
+    throw launchFailure("malformed_binder_output", result);
+  }
   if (!request.dryRun) {
-    const up = spawnSync(record.up_command[0], record.up_command.slice(1), {
-      encoding: "utf8",
-    });
+    // 池容器只有一份 compose：先渲染再 up（容器已在跑时 up -d 是幂等的）。
+    const composed = runBinder(
+      ["--pool-compose", "--root", poolHome, "--owner-id", ownerId, "--write"],
+      { timeout: request.timeout },
+    );
+    if (composed.status !== 0) {
+      process.stderr.write(composed.stderr || "pool compose failed\n");
+      const error = new Error("pool compose failed");
+      error.code = "compose_failed";
+      throw error;
+    }
+    const up = spawnSync(
+      "docker",
+      ["compose", "-f", path.join(poolHome, "compose.yml"), "-p", record.container_name, "up", "-d"],
+      { encoding: "utf8" },
+    );
     if (up.status !== 0) {
       process.stderr.write(up.stderr || "compose up failed\n");
       const error = new Error("compose up failed");
       error.code = "compose_failed";
       throw error;
+    }
+    // 立刻让根网关接管这个 profile（否则最多等 30s 重扫）。失败只告警：
+    // 重扫仍然会把它接上，只是慢一点。
+    const registered = registerProfile(record.container_name, profileId, request.timeout);
+    if (!registered.ok) {
+      process.stderr.write(
+        "warning: profile registration returned non-zero; the pool rescans every 30s\n",
+      );
     }
   }
   return record;
@@ -526,6 +688,9 @@ async function scan() {
     const record = applyCredential({
       root: path.join(os.homedir(), ".hermes-agents"),
       envFile: path.join(repoRoot, ".env"),
+      // 本地单人流程也走池：一个 owner 一个容器，profile 名随机 8 位 hex。
+      ownerId: "local",
+      profileId: randomUUID().replaceAll("-", "").slice(0, 8),
       dryRun: false,
       credential: {
         client_id: result.client_id,
@@ -535,9 +700,13 @@ async function scan() {
       },
     });
 
-    const connection = await waitForConnection(record.container_name);
+    const connection = await waitForPoolProfile(
+      record.container_name,
+      record.profile,
+    );
     if (!connection.ok) {
-      const stopped = stopContainer(record);
+      // 池里没有「这台助手自己的容器」可停：拉不起来就只记失败。
+      const stopped = record.compose_file ? stopContainer(record) : { ok: true, text: "" };
       if (!stopped.ok) {
         process.stderr.write(stopped.text || "failed to stop the container\n");
       }
@@ -555,7 +724,7 @@ async function scan() {
     }
     process.stdout.write(
       `${JSON.stringify({
-        agent_id: record.agent_id,
+        agent_id: record.assistant_id ?? record.agent_id,
         container_name: record.container_name,
         compose_file: record.compose_file,
         created: record.created,
@@ -567,6 +736,143 @@ async function scan() {
     }
   } finally {
     await closePage(page);
+  }
+}
+
+// The managed protocol uses stdin for trusted input and stdout for public job state.
+async function managedScan({ isolated = false } = {}) {
+  const input = createInterface({ input: process.stdin, crlfDelay: Infinity });
+  const lines = input[Symbol.asyncIterator]();
+  const emit = (event) => process.stdout.write(`${JSON.stringify(event)}\n`);
+  let record;
+  let stage = "prepare";
+  try {
+    const first = await lines.next();
+    const job = JSON.parse(first.value || "{}");
+    const guardFd = Number(process.env.AGENT_CREATION_GUARD_FD || 0);
+    const remaining = () => job.expires_at_ms - Date.now();
+    const launchBudgetMs = 120_000;
+    if (
+      !Number.isSafeInteger(job.expires_at_ms) || remaining() <= launchBudgetMs ||
+      remaining() > 610_000 ||
+      typeof job.owner_digest !== "string" || !/^[0-9a-f]{64}$/.test(job.owner_digest) ||
+      !path.isAbsolute(job.root || "") || !path.isAbsolute(job.env_file || "") ||
+      (isolated && (!/^[0-9a-f]{32}$/.test(job.creation_id || "") ||
+        !Number.isSafeInteger(guardFd) || guardFd < 3))
+    ) {
+      throw new Error("invalid_job");
+    }
+    // 池名：交互式创建带企业内 user_id（可读）；队列路径可能只有 owner_digest，
+    // 退回 union_id 摘要前 16 位，保证同一用户仍落到同一个池。
+    const ownerId = /^[A-Za-z0-9_-]{1,64}$/.test(job.owner_id || "")
+      ? job.owner_id
+      : String(job.owner_digest || "").slice(0, 16);
+    if (!ownerId) throw new Error("invalid_job");
+    const dependencyRoot = process.env.AGENT_BIND_PACKAGE_ROOT || packageRoot;    const require = createRequire(path.join(dependencyRoot, "package.json"));
+    const sdk = require("@larksuiteoapi/node-sdk");
+    const qrcode = require("qrcode");
+    const options = loadOptions(15_000);
+    const scanBudget = remaining() - launchBudgetMs;
+    if (scanBudget <= 0) throw new Error("expired");
+    const challenge = `绑定验证 ${randomUUID().replaceAll("-", "")}`;
+    let awaitingScan = true;
+    let qrVersion = 0;
+    stage = "scan";
+    const result = await sdk.registerApp({
+      ...options,
+      createOnly: true,
+      signal: AbortSignal.timeout(scanBudget),
+      onQRCodeReady(info) {
+        const version = ++qrVersion;
+        void qrcode.toDataURL(info.url, { width: 288, margin: 3 }).then((image) => {
+          if (awaitingScan && version === qrVersion) {
+            emit({ event: "scan", qr_png: image.split(",", 2)[1] });
+          }
+        }).catch(() => {});
+      },
+    });
+    awaitingScan = false;
+    const scanner = result.user_info;
+    if (!scanner?.open_id || (scanner.tenant_brand && scanner.tenant_brand !== "feishu") ||
+        !/^cli_[a-zA-Z0-9]+$/.test(result.client_id)) {
+      throw new Error("scanner_identity_missing");
+    }
+    const proofBudget = remaining() - launchBudgetMs;
+    if (proofBudget <= 0) throw new Error("expired");
+    stage = "proof";
+    const proof = waitForScanOwner(sdk, result, {
+      ownerDigest: job.owner_digest,
+      scannerOpenId: scanner.open_id,
+      challenge,
+    }, proofBudget, {
+      maxAttempts: MAX_PROOF_ATTEMPTS,
+      // Publish the refusal so the console can show why the code was not accepted.
+      onMismatch: ({ reason, counted, attempts, remaining }) => {
+        emit({ event: "proof_mismatch", reason, counted, attempts, remaining });
+      },
+    });
+    emit({ event: "proof", app_id: result.client_id, challenge });
+    const verified = await proof;
+    if (!verified.ok) {
+      throw new Error(
+        verified.reason === "attempts_exceeded" ? "proof_attempts_exceeded" : "owner_not_verified",
+      );
+    }
+    emit({ event: "owner_verified" });
+    const approval = await lines.next();
+    if (approval.value !== "proceed" || remaining() <= 0) throw new Error("expired");
+    const launchDeadline = Date.now() + launchBudgetMs;
+    const launchRemaining = () => Math.min(remaining(), launchDeadline - Date.now());
+    stage = "launch";
+    emit({ event: "starting" });
+    const profileId = isolated ? job.creation_id.slice(0, 8) : undefined;
+    record = applyCredential({
+      root: job.root, envFile: job.env_file, dryRun: false,
+      timeout: Math.min(60_000, launchRemaining()),
+      ownerId,
+      profileId,
+      creationId: isolated ? job.creation_id : undefined,
+      guardFd: isolated ? guardFd : undefined,
+      credential: {
+        client_id: result.client_id, client_secret: result.client_secret,
+        open_id: scanner.open_id, tenant_brand: "feishu",
+      },
+    });
+    if (!record.created || launchRemaining() <= 0) throw new Error("launch_rejected");
+    // 池：一个 owner 一个容器，profile 名就是助手 id（creation_id 前 8 位）
+    if (isolated && (record.profile !== profileId ||
+        record.container_name !== `hermes-pool-${ownerId}`)) {
+      throw new Error("isolated_launch_required");
+    }
+    stage = "connection";
+    if (launchRemaining() <= 0) throw new Error("expired");
+    const connection = await waitForPoolProfile(record.container_name, record.profile, {
+      timeoutMs: Math.min(CONNECT_TIMEOUT_MS, launchRemaining()),
+    });
+    if (!connection.ok || launchRemaining() <= 0) throw new Error("connection_unverified");
+    stage = "persist";
+    // The pool binder names this field ``assistant_id`` (``profile`` is the same
+    // value); layout A used ``agent_id``. Emitting neither made the host reject
+    // the ready event, so the creation failed with the container already healthy.
+    emit({ event: "ready", assistant_id: record.assistant_id ?? record.agent_id });
+    if ((await lines.next()).value !== "commit") throw new Error("ownership_not_saved");
+  } catch (error) {
+    if (record?.created && !isolated) {
+      stopContainer(record, 20_000);
+      markFailed(record, "managed_creation_failed", 15_000);
+    }
+    const expired = ["expired_token", "abort"].includes(error?.code) || error?.message === "expired";
+    const errorName = error?.code || error?.message;
+    const reason = ["materialize_failed", "malformed_binder_output", "compose_failed", "secret_leaked",
+      "launch_rejected", "isolated_launch_required", "connection_unverified", "ownership_not_saved",
+      "owner_not_verified", "proof_attempts_exceeded", "scanner_identity_missing",
+      "register_options_unavailable", "invalid_job",
+      "expired", "expired_token", "abort"].includes(errorName) ? errorName : "unknown";
+    emit({ event: expired ? "expired" : "failed", stage, reason, hint: error?.hint, exit: error?.exit });
+    process.exitCode = 1;
+  } finally {
+    input.close();
+    process.stdin.pause();
   }
 }
 
@@ -598,7 +904,13 @@ function fail(error) {
 const pageUrl = argValue("--render-page") || argValue("--serve-check");
 const host = argValue("--host") || LOOPBACK_HOST;
 
-if (process.argv.includes("--print-options")) {
+if (process.argv.includes("--managed-protocol-version")) {
+  process.stdout.write("2\n");
+} else if (process.argv.includes("--managed-v2")) {
+  managedScan({ isolated: true });
+} else if (process.argv.includes("--managed-v1")) {
+  managedScan();
+} else if (process.argv.includes("--print-options")) {
   process.stdout.write(`${JSON.stringify(loadOptions())}\n`);
 } else if (pageUrl && host !== LOOPBACK_HOST) {
   process.stderr.write("the bind page listens on 127.0.0.1 only\n");
@@ -622,6 +934,8 @@ if (process.argv.includes("--print-options")) {
     const record = applyCredential({
       root,
       envFile,
+      ownerId: argValue("--owner-id"),
+      profileId: argValue("--profile-id"),
       dryRun: process.argv.includes("--dry-run"),
       credential,
     });
@@ -637,6 +951,24 @@ if (process.argv.includes("--print-options")) {
     (result) => {
       process.stdout.write(
         `${JSON.stringify({ ok: result.ok, reason: result.reason })}\n`,
+      );
+      process.exit(result.ok ? 0 : 3);
+    },
+    fail,
+  );
+} else if (argValue("--pool-ready")) {
+  const container = argValue("--pool-ready");
+  const profileId = argValue("--profile-id");
+  const timeoutMs = Number(argValue("--timeout-ms") || CONNECT_TIMEOUT_MS);
+  const intervalMs = Number(argValue("--interval-ms") || CONNECT_POLL_MS);
+  if (!profileId) {
+    process.stderr.write("--pool-ready requires --profile-id\n");
+    process.exit(1);
+  }
+  waitForPoolProfile(container, profileId, { timeoutMs, intervalMs }).then(
+    (result) => {
+      process.stdout.write(
+        `${JSON.stringify({ ok: result.ok, served: result.served, platform: result.platform, reason: result.reason })}\n`,
       );
       process.exit(result.ok ? 0 : 3);
     },

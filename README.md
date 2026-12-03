@@ -30,7 +30,7 @@
 | 论文清单 | 道元（飞书）只记不下 → paper-queue MCP（固定归属 Owen）；下载由 mylibrary 离线完成；每日 07:20 自动清理已入库 Zotero 的条目 | [mylibrary](https://github.com/OuyangWenyu/mylibrary) |
 | 🌐 研发日报 | repo-scanner MCP 采集 35 仓库 → Hermes skill → 飞书推送；天一 bot 复用同源读能力（团队服务，服务器部署见 [server-deploy](docs/server-deploy.md)） | [git-contribution-stats](https://gitcode.com/dlut-water/git-contribution-stats) |
 | 🌐 水文智能问答 | zhixun 知汛助手 — OpenClaw → **远程水文 MCP（Bearer）** → 飞书 bot（**团队公共 bot**；背后的 zhixun-agent 水文 MCP 即**团队服务**；独立栈；本机 MCP 容器仅 `--with-local-mcp` 调试；服务器侧部署清单待补，见 [server-deploy](docs/server-deploy.md)） | [zhixun-agent](https://gitcode.com/dlut-water/zhixun-agent) |
-| 论文管线 | paper-fetch 下载 → Google Drive 上传 → Zotero 入库 | — |
+| 论文管线 | mylibrary 的 `run-paper-pipeline.sh`（下载 → Google Drive 上传 → Zotero 入库）；原 paper-fetch skill 已停用（[#95](https://github.com/OuyangWenyu/myopenclaw/issues/95)） | — |
 | 事务追踪 | aisecretary MCP 服务 → SQLite 持久化 | [aisecretary](https://github.com/iHeadWater/aisecretary) |
 | 邮件 | himalaya CLI 邮件客户端（IMAP/SMTP 多账户；Outlook 走 ortie OAuth；仅爱玛士可用，其余 agent 拒绝访问） | — |
 | 联系人 | cardamum CLI 联系人管理（vdir 后端，vCard） | — |
@@ -183,6 +183,10 @@ myopenclaw/
 
 - [部署到服务器时要看什么](https://ouyangwenyu.github.io/myopenclaw/server-deploy/) — 服务器侧（天一/知汛两个公共 bot + 团队服务）vs 个人栈（hermes 等）的分界
 - [member-check 自检](https://ouyangwenyu.github.io/myopenclaw/member-check/) — 成员直连三项团队能力的连通 + 鉴权自检
+- [MCP 凭据统一管理方案（待实施）](docs/mcp-credential-management-plan.md) — 一个权威来源，自动分发各服务认证副本，覆盖开通、撤销、轮换与领用站同步
+- [网页注册与服务自动开通（待实施）](docs/user-registration-service-provisioning-plan.md) — 用户 ID 识别、新用户默认开通五服务、旧 key 保留，以及领用站与助手创建衔接
+- [助手创建与服务选择（待实施）](docs/assistant-service-selection-plan.md) — 默认基础聊天、按助手选择服务，以及配置验证、移除和实际权限边界
+- [用户系统与 myopenclaw 分工（待实施）](docs/user-system-repository-boundaries.md) — 独立仓库、Worker 调用关系、执行能力复用与 MVP 部署边界
 - [快速开始](https://ouyangwenyu.github.io/myopenclaw/setup/) — 新机器从零到运行
 - [架构](https://ouyangwenyu.github.io/myopenclaw/architecture/) — 服务拓扑、数据目录、安全边界
 - [服务](https://ouyangwenyu.github.io/myopenclaw/hermes-channels/) — Hermes / OpenClaw 渠道、邮件、联系人、飞书 CLI

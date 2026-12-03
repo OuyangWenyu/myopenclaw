@@ -23,14 +23,24 @@ node scripts/feishu_register_app.mjs
 
 扫成功后，同一个进程做两件事：
 
-1. 把这个助手写到 `~/.hermes-agents/<id>/`。
-2. 执行 `docker compose -f ~/.hermes-agents/compose.yml -p hermes-bind up -d`，只拉这一个容器。
+1. 把这个助手写成池里的一个 profile：`~/.hermes-agents/local/profiles/<id>/`。
+2. 渲染 `~/.hermes-agents/local/compose.yml` 并 `docker compose -f … -p hermes-pool-local up -d` —— 一个 owner 一个容器，容器里由根网关服务池内所有 profile。
 
-页面变成「已连上，可以私聊」时，脚本已经在容器日志里看到飞书长连接。成功页保留 10 分钟，终端 Ctrl-C 可提前结束。应用密钥只进该目录权限 600 的 `.env`，页面和终端日志都不出现。
+页面变成「已连上，可以私聊」时，脚本已经在容器日志里看到飞书长连接。成功页保留 10 分钟，终端 Ctrl-C 可提前结束。应用密钥只进该 profile 权限 600 的 `.env`，页面和终端日志都不出现。
 
 不要用 `scripts/start.sh` 拉这个助手，也不要在仓库目录里裸跑 `docker compose up`。那两步管的是主栈。
 
-同一个应用编号再扫一次，不会再建第二份目录，只会保证对应容器在跑。飞书没有返回 `open_id` 时，目录不会创建。
+同一个 profile id 再扫一次会被拒绝（`assistant profile already exists`）；同一个飞书应用绑到池里第二个 profile 也会被拒绝。飞书没有返回 `open_id` 时，profile 不会创建。
+
+## 用户系统接入
+
+`node scripts/feishu_register_app.mjs --managed-v1` 供同一主机上的用户系统后端调用。后端从标准输入传入会话绑定的身份摘要、任务截止时间和部署方指定的目录。执行器从标准输出返回二维码、私聊核验提示和任务状态。应用密钥由执行器传给已有的 `bind_agent.py`，不会进入网页接口。
+
+在助手容器可直达 81 的受信内网试点中，启动用户系统时设置 `AGENT_ASSISTANT_MCP_PRIVATE=1`。此时新启用或重新启用的五个 MCP 使用 81 的固定内网 HTTP 入口，并通过原有只读工具验收。默认连接使用域名 HTTPS。
+
+收到来自扫码人且匹配网页登录身份的私聊验证码后，执行器等待后端确认任务仍有效，再启动对应的 Hermes 容器。看到飞书长连接后，执行器等待后端保存助手归属。如果启动、连接或归属保存失败，执行器尝试停止本次新建的容器，并记录失败状态。
+
+使用独立的助手目录和用户系统单进程执行器。依赖沿用 `services/agent-bind` 锁定版本和 `uv`。已有受控 Python 环境时，可通过 `AGENT_BIND_PYTHON` 选择包含 PyYAML 的解释器。`AGENT_BIND_PACKAGE_ROOT` 可指向安装了同版本 Node 依赖的包目录。
 
 ## 连不上怎么办
 
@@ -53,17 +63,87 @@ node scripts/feishu_register_app.mjs
 | 有 | 没有 |
 |---|---|
 | 自己的目录，挂到容器 `/opt/data` | `~/.hermes`、`~/.myagentdata` |
-| `memory.provider: local` | 共享长期记忆 |
+| 内置记忆 `MEMORY.md` / `USER.md`（`provider: builtin`，每个助手一份，互不可见） | `memory_tencentdb`：五个 agent 共用的 TDAI 长期记忆（L0→L3） |
 | 扫码人是唯一白名单；群里要 @ 才回答 | 空白名单（那是配对模式，谁都能说话） |
 | 模型 `deepseek-flash`，兜底 `zai/glm-5.3-flash` | 邮箱、GitHub、GitCode、飞书 CLI |
 | 2G 内存、1 个 CPU，加入 `myopenclaw-net` | 看板派发、论文、事务库，以及个人栈里那些团队能力客户端 |
 | 卡片和公式开关与现有 Hermes 相同 | 宿主端口 |
 
+`hermes memory status` 会把内置值 `builtin` 当成"未安装的插件"再提示一次安装 —— 那是 CLI 只认插件的措辞问题，内置记忆照常工作，忽略即可。
+
 两把模型钥匙只从仓库根 `.env` 读取：`DEEPSEEK_API_KEY`、`GLM_API_KEY`。
 
-## 两个网关
+## 网关拓扑：一个池容器一个根网关
 
-镜像启动时会先再起一个 default 网关，然后 owner 网关占住这个飞书应用。隔离逻辑要等四个网关槽都出现，才收掉多余的那个。扫码容器里通常只有 default 和 owner 两个，所以多余进程还会留一阵。占住飞书长连接的是 owner。同一个应用只能有一条长连接。
+池容器的数据目录里，**根 profile**（`config.yaml` / `.env`）归容器本身，每个助手是 `profiles/<id>/` 下的一个 profile。占住飞书长连接的是容器里的**根网关**（`command: gateway run --replace`），它按 multiplex 拓扑服务池内全部 profile：
+
+- profile 的 `config.yaml` **不写 `gateway.standalone`**：v0.23 里 `standalone` 是"这个 profile 自己起一个网关"的 opt-in（临时兼容垫片），池里写了它就会退回「一个 profile 一个网关」，那个独立网关会和根网关抢同一个飞书 app_id，抢到失败一方以 `feishu_app_lock` 退出（正是 #96 的形态）。
+- 飞书凭据（`FEISHU_APP_ID` / `FEISHU_APP_SECRET` / `FEISHU_ALLOWED_USERS` 等）写在 **`profiles/<id>/.env`**，不写容器级 `.env` —— 容器级 env 对每个 profile 可见，根网关会拿它去连，把该 profile 挤掉。
+- `platforms.api_server` 关掉：容器里根网关已经占了 8642，profile 再绑会冲突。
+
+一个飞书应用只能有一条长连接，所以池里**同一个 app 只能属于一个 profile**；`bind_agent.py` 在创建时就拒绝重复绑定。
+
+容器里的隔离清扫（entrypoint）仍在按「只留 `HERMES_PROFILE`」写死，而 v0.23 的 multiplex 需要「保留所有 profile」——见本文末节与 `fix/hermes-bind-96` 的 `be3f7a7`。
+
+## 池布局（唯一布局）
+
+一个 owner 一个容器：一个 home、多个 profile、**一个**根网关服务全部 profile（Hermes 的 multiplex 拓扑）。`bind_agent.py` 只做两件事：
+
+```bash
+# 往池里加一个助手（stdin 传飞书凭据 JSON）
+uv run --with pyyaml python3 scripts/bind_agent.py \
+  --materialize-profile --root /srv/pools/<owner> \
+  --profile-id a1b2c3d4 --owner-id <owner> --env-file model.env --create-pool-home < cred.json
+
+# 生成这个池容器的 compose（一个 service、根网关）
+uv run --with pyyaml python3 scripts/bind_agent.py \
+  --pool-compose --root /srv/pools/<owner> --owner-id <owner> --write
+
+# 创建失败时只停这一个 profile 的开机 fold，不动同池其他助手
+uv run --with pyyaml python3 scripts/bind_agent.py \
+  --mark-profile-failed --root /srv/pools/<owner> --profile-id a1b2c3d4 --reason "..."
+```
+
+加完的目录形如：
+
+```
+/srv/pools/<owner>/            ← 容器挂到 /opt/data
+├── compose.yml                根网关：command: gateway run --replace
+└── profiles/
+    └── a1b2c3d4/
+        ├── config.yaml        模型 / 记忆(builtin) / tts；**不写 gateway.standalone**
+        ├── .env               该助手的飞书凭据、模型 key、MCP key（0600）
+        ├── SOUL.md            profile 标记，缺了它开机不认这个 profile
+        └── gateway_state.json desired_state=running（container_boot 据此 fold 进根槽位）
+```
+
+四条约定，都是刻意的：
+
+- **不写 `gateway.standalone`**：池里由根网关服务所有 profile；写了 standalone 就退回「一个 profile 一个网关」，正是 #96 的冲突源。
+- **凭据只写 `profiles/<id>/.env`**：池容器没有 `env_file`，容器级 env 对每个 profile 都可见，会让根网关抢走某个助手的 app_id。
+- **不设 `HERMES_PROFILE`**：wrapper 按 `default` 保留根槽位，命名槽位由 `container_boot` fold 进去；profile 自己的 `.env` 里 `HERMES_PROFILE` 必须等于它的 profile 名。
+- **设 `HERMES_POOL=1`**：wrapper 因此保留整池每个 profile 的 `desired_state`（不删兄弟的 `gateway_state.json`），并跳过「只留本 profile」的网关清扫。**少了它，重启后只有第一个助手上线**。
+
+「一助手一容器」那套（独立 home + `gateway.standalone` + 每助手一份 compose 服务）已经从代码里删除，不再有第二条创建路径。
+
+新增 profile 后，脚本会立刻 `docker exec <容器> hermes -p <id> gateway start` 让根网关接管（不等 30s 重扫，失败只告警）；就绪判定读**根** `gateway_state.json` 的两处结构化字段——`served_profiles` 含本 profile，且 `platforms["<id>:feishu"].state == "connected"`（multiplex 下平台键就是 `<profile>:feishu`，没有 per-profile 状态文件）。可单独复检：
+
+```bash
+node scripts/feishu_register_app.mjs --pool-ready <容器名> --profile-id <id> --timeout-ms 90000
+# 退出码：0 就绪 / 3 超时（输出 {"ok":false,"served":…,"platform":"retrying","reason":…}）
+```
+
+删除一个助手就是删一个 profile（`scripts/delete_assistant.py`）：
+
+1. 先在池容器里 `hermes -p <id> gateway stop` 让它下线（容器停了也不阻塞删除）；
+2. 把 `profiles/<id>` 改名成 `.deleting-<id>` 再删（容器用户占有的目录用一次性 root 容器 chown 后清）；
+3. 只有当**这是池里最后一个** profile 时，才 `docker rm -f` 容器、删 `compose.yml`、删池 home（`root` 本身就是池 home 时保留它）。
+
+MCP 开关（`scripts/manage_assistant_git_mcp.py`）也按 profile 走：`profile_paths(<id>)`、`platforms["<id>:feishu"]` 判就绪、容器与挂载从池 compose 解析。**开/关一个 MCP 不重启容器**：改完 `profiles/<id>/config.yaml` 后调控制面 `rescan-profiles`，host 网关会重新进入 `_load_secondary_profile_config`（每次都是新的 `_load_gateway_config`），只重载这一个 profile 的 `mcp_servers`；老网关缺这个 verb 时才退回重启容器（兜底，会波及整池）。
+
+还没有做的：
+
+1. 用户系统：寻址从 container 改成 `(container, profile)`，`assistant_creations` 增加 `container_id` / `profile`。
 
 ## 停和删
 
