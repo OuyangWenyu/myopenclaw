@@ -26,7 +26,7 @@ feishu:
 
 container:
   image: myopenclaw/hermes:latest
-  memory: 2G
+  memory: 4G
   cpus: "1.0"
   network: myopenclaw-net
   network_name: myopenclaw_myopenclaw-net

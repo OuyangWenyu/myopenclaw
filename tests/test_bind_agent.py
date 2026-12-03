@@ -61,7 +61,7 @@ def test_bind_defaults_keep_chat_scopes_and_drop_personal_keys() -> None:
     assert "DEEPSEEK_API_KEY" in env_keys
     assert "GLM_API_KEY" in env_keys
     assert "FEISHU_APP_SECRET" in env_keys
-    assert defaults["container"]["memory"] == "2G"
+    assert defaults["container"]["memory"] == "4G"
     assert defaults["container"]["cpus"] == "1.0"
 
 
