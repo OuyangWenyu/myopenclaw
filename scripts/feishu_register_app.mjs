@@ -15,7 +15,7 @@ import http from "node:http";
 import { createRequire } from "node:module";
 import { createInterface } from "node:readline";
 import { randomUUID } from "node:crypto";
-import { waitForScanOwner } from "./feishu_scan_owner.mjs";
+import { MAX_PROOF_ATTEMPTS, waitForScanOwner } from "./feishu_scan_owner.mjs";
 import os from "node:os";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
@@ -804,9 +804,20 @@ async function managedScan({ isolated = false } = {}) {
       ownerDigest: job.owner_digest,
       scannerOpenId: scanner.open_id,
       challenge,
-    }, proofBudget);
+    }, proofBudget, {
+      maxAttempts: MAX_PROOF_ATTEMPTS,
+      // Publish the refusal so the console can show why the code was not accepted.
+      onMismatch: ({ reason, counted, attempts, remaining }) => {
+        emit({ event: "proof_mismatch", reason, counted, attempts, remaining });
+      },
+    });
     emit({ event: "proof", app_id: result.client_id, challenge });
-    if (!await proof) throw new Error("owner_not_verified");
+    const verified = await proof;
+    if (!verified.ok) {
+      throw new Error(
+        verified.reason === "attempts_exceeded" ? "proof_attempts_exceeded" : "owner_not_verified",
+      );
+    }
     emit({ event: "owner_verified" });
     const approval = await lines.next();
     if (approval.value !== "proceed" || remaining() <= 0) throw new Error("expired");
@@ -854,7 +865,8 @@ async function managedScan({ isolated = false } = {}) {
     const errorName = error?.code || error?.message;
     const reason = ["materialize_failed", "malformed_binder_output", "compose_failed", "secret_leaked",
       "launch_rejected", "isolated_launch_required", "connection_unverified", "ownership_not_saved",
-      "owner_not_verified", "scanner_identity_missing", "register_options_unavailable", "invalid_job",
+      "owner_not_verified", "proof_attempts_exceeded", "scanner_identity_missing",
+      "register_options_unavailable", "invalid_job",
       "expired", "expired_token", "abort"].includes(errorName) ? errorName : "unknown";
     emit({ event: expired ? "expired" : "failed", stage, reason, hint: error?.hint, exit: error?.exit });
     process.exitCode = 1;
