@@ -1154,7 +1154,7 @@ def probe_targets(reg: Registry) -> list[tuple[Provider, Model]]:
 
     备用源平时不跑，等到主源挂了才发现它不可用就晚了。按 provider 去重，但**不能**
     把主模型套到备用 provider 上 —— 同一家上主/备可能是两个 id（DeepSeek 官方只认
-    ``deepseek-flash``，不认百炼那个 ``deepseek-v4.1-flash-1017``），拿错就是假红。
+    ``deepseek-flash``，不认百炼那个 ``deepseek-v4.1-flash-1214``），拿错就是假红。
     """
     used: dict[str, tuple[Provider, Model]] = {}
     for resolved in reg.resolved_bindings():

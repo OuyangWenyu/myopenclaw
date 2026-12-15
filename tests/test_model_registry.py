@@ -94,7 +94,7 @@ class TestRegistry:
         """主源走百炼、备用源走 DeepSeek 官方 —— 这是本次切换的全部语义。"""
         resolved = reg.resolve(reg.bindings["hermes.default"])
         assert resolved.provider.name == "aliyun"
-        assert resolved.model.id == "deepseek-v4.1-flash-1017"
+        assert resolved.model.id == "deepseek-v4.1-flash-1214"
         assert resolved.fallback is not None
         assert resolved.fallback_provider is not None
         assert resolved.fallback_provider.name == "deepseek"
@@ -106,7 +106,7 @@ class TestRegistry:
 
     def test_capability_metadata_is_plausible(self, reg):
         """抄错一个数字的后果是静默截断，不是报错。"""
-        model = reg.models["deepseek-v4.1-flash-1017"]
+        model = reg.models["deepseek-v4.1-flash-1214"]
         assert model.context == 1000000
         assert model.max_output == 393216
         assert "image" in model.input, "V4.1 Flash 原生多模态，丢了 image 就没法读图"
@@ -115,12 +115,12 @@ class TestRegistry:
         """备用 provider 必须探它自己的 model id。
 
         真实踩过：按 provider 去重时复用了主模型，于是探 DeepSeek 官方时拿着
-        百炼的 ``deepseek-v4.1-flash-1017`` 去调，得到一条「model 不存在」的假红
+        百炼的 ``deepseek-v4.1-flash-1214`` 去调，得到一条「model 不存在」的假红
         （服务端原文：supported API model names are deepseek-flash, …）。
         """
         mc = _modelctl()
         targets = {p.name: m.id for p, m in mc.probe_targets(reg)}
-        assert targets["aliyun"] == "deepseek-v4.1-flash-1017"
+        assert targets["aliyun"] == "deepseek-v4.1-flash-1214"
         assert targets["deepseek"] == "deepseek-flash"
 
     def test_pinned_is_only_for_unswitchable_consumers(self, reg):
@@ -222,7 +222,7 @@ class TestHermesRenderer:
         mc = _modelctl()
         resolved = reg.resolve(reg.bindings["hermes.default"])
         out = mc.render_hermes(HERMES_SAMPLE, resolved)
-        assert "default: deepseek-v4.1-flash-1017" in out
+        assert "default: deepseek-v4.1-flash-1214" in out
         assert "provider: alibaba-cn" in out
         assert f"base_url: {FAKE_BASE_URL}" in out
         assert out.index("default:") < out.index("provider:") or True  # 键序不强制
@@ -290,7 +290,7 @@ class TestHermesRenderer:
         resolved = reg.resolve(reg.bindings["hermes.default"])
         out = mc.render_hermes(HERMES_SAMPLE, resolved)
         model, provider, base = mc.read_hermes_live(out)
-        assert (model, provider) == ("deepseek-v4.1-flash-1017", "alibaba-cn")
+        assert (model, provider) == ("deepseek-v4.1-flash-1214", "alibaba-cn")
         assert base.startswith(FAKE_BASE_URL)
 
 
@@ -338,9 +338,9 @@ class TestClaudeRenderer:
         out = mc.render_claude_settings(CLAUDE_SAMPLE, resolved)
         env = __import__("json").loads(out)["env"]
         assert env["ANTHROPIC_BASE_URL"].endswith("/apps/anthropic")
-        assert env["ANTHROPIC_MODEL"] == "deepseek-v4.1-flash-1017"
+        assert env["ANTHROPIC_MODEL"] == "deepseek-v4.1-flash-1214"
         for key in mc.CLAUDE_TIER_KEYS:
-            assert env[key] == "deepseek-v4.1-flash-1017"
+            assert env[key] == "deepseek-v4.1-flash-1214"
 
     def test_context_window_is_declared_to_claude(self, reg):
         """Claude Code 不认识非 Anthropic 的模型 id，默认按 200K 算。
@@ -387,7 +387,7 @@ class TestClaudeRenderer:
         resolved = reg.resolve(reg.bindings["claude-code"])
         out = mc.render_cc_toml(CC_TOML_SAMPLE, resolved)
         assert f'ANTHROPIC_BASE_URL = "{FAKE_BASE_URL}' in out
-        assert 'ANTHROPIC_MODEL = "deepseek-v4.1-flash-1017"' in out
+        assert 'ANTHROPIC_MODEL = "deepseek-v4.1-flash-1214"' in out
         # 别人的段不能动
         assert 'app_id = "${CC_CONNECT_FEISHU_APP_ID}"' in out
         assert 'model = "haiku"' in out
@@ -435,7 +435,7 @@ class TestOpenClawRenderer:
         assert provider["baseUrl"].endswith("/compatible-mode/v1")
         assert provider["apiKey"] == "${DASHSCOPE_API_KEY}"  # 真钥匙留在容器环境
         model = provider["models"][0]
-        assert model["id"] == "deepseek-v4.1-flash-1017"
+        assert model["id"] == "deepseek-v4.1-flash-1214"
         assert model["contextWindow"] == 1000000
         assert model["maxTokens"] == 393216
         assert model["input"] == ["text", "image"]
@@ -445,7 +445,7 @@ class TestOpenClawRenderer:
         resolved = reg.resolve(reg.bindings["openclaw.main"])
         cfg = __import__("json").loads(mc.render_openclaw(OPENCLAW_SAMPLE, resolved))
         model = cfg["agents"]["defaults"]["model"]
-        assert model["primary"] == "alibaba/deepseek-v4.1-flash-1017"
+        assert model["primary"] == "alibaba/deepseek-v4.1-flash-1214"
         assert model["fallbacks"] == ["deepseek/deepseek-flash"]
 
     def test_meta_and_channels_survive(self, reg):
@@ -534,21 +534,21 @@ class TestWiring:
         assert "${!" in text, "需要间接展开按名字取钥匙"
 
     def test_entrypoint_does_not_clobber_aliyun_model_id(self):
-        """``deepseek-v4.1-flash-1017`` 必须被判为 canonical，否则每次启动都被改写。"""
+        """``deepseek-v4.1-flash-1214`` 必须被判为 canonical，否则每次启动都被改写。"""
         text = ENTRYPOINT.read_text()
         m = re.search(r"return (/\^[^/]+/)\.test", text)
         assert m, "找不到 shouldSetModel 的正则（测试锚点）"
         pattern = m.group(1)[1:-1]  # 去掉 JS 正则字面量两侧的 "/"
         rx = re.compile(pattern)
-        assert not rx.match("deepseek-v4.1-flash-1017")
+        assert not rx.match("deepseek-v4.1-flash-1214")
         assert not rx.match("deepseek-flash")
         assert rx.match("deepseek-v4-flash"), "旧的 V 系列 id 仍应被迁移"
 
     def test_legacy_migration_keeps_aliyun_id(self):
         mod = _ensure_hermes_model()
-        text = "model:\n  default: deepseek-v4.1-flash-1017\n  provider: alibaba-cn\n"
+        text = "model:\n  default: deepseek-v4.1-flash-1214\n  provider: alibaba-cn\n"
         new, status = mod.ensure_model(text)
-        assert status == "unchanged:deepseek-v4.1-flash-1017"
+        assert status == "unchanged:deepseek-v4.1-flash-1214"
         assert new == text
 
     def test_bot_renderers_apply_capabilities_from_env(self):

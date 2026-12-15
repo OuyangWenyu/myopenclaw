@@ -25,7 +25,7 @@ Usage::
 
     python3 scripts/set_assistant_model.py \\
         --root <assistants-root-or-pool-home> --assistant-id a1b2c3d4 \\
-        --provider alibaba-cn --model-id deepseek-v4.1-flash-1017 \\
+        --provider alibaba-cn --model-id deepseek-v4.1-flash-1214 \\
         --base-url https://dashscope.aliyuncs.com/compatible-mode/v1 \\
         [--key-stdin] [--verify]
 

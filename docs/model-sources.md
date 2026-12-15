@@ -196,5 +196,5 @@ uv run --with pytest --with pyyaml pytest tests/test_model_ids.py -q   # 已下�
 
 `test_model_registry.py` 钉的是渲染形状、幂等性、密钥打码，以及三处容易漏的跨文件
 约定：compose 是否把 `DASHSCOPE_API_KEY` 注进了四个 Hermes 容器与 OpenClaw、
-entrypoint 会不会把 `deepseek-v4.1-flash-1017` 误判成旧 id 改写、bot 渲染器是否按 env
+entrypoint 会不会把 `deepseek-v4.1-flash-1214` 误判成旧 id 改写、bot 渲染器是否按 env
 覆写上下文与最大输出。

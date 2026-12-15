@@ -248,7 +248,7 @@ function shouldSetModel(current) {
     const s = String(current);
     if (s.includes("glm")) return true;                         // 早期默认值
     // 非 canonical 的 **DeepSeek V 系列**（deepseek-v4-… 这类带版本段的旧 id）。
-    // 必须带连字符边界：deepseek-v4.1-flash-1017 是百炼侧的 canonical id，
+    // 必须带连字符边界：deepseek-v4.1-flash-1214 是百炼侧的 canonical id，
     // 旧写法 /^deepseek-v\d/ 会把它误判成待迁移值，每次启动都改写成
     // deepseek-flash[1M] —— 配上百炼的端点就是 404，且看起来"配置没生效"。
     return /^deepseek-v\d+(-|$)/.test(s.replace(/\[1M\]$/i, ""));

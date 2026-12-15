@@ -54,12 +54,13 @@ anthropic = "https://api.deepseek.com/anthropic"
 # ⚠️ 用**带日期**的 id，不用未带日期的 ``deepseek-v4.1-flash``：
 # 百炼的版本约定里，系列名（无日期）理论上滚动指向最新版，但对这个模型**没有文档
 # 保证** —— 发布说明里 ``deepseek-v4.1-flash`` 是 2026-09-11 首次上架的那一条
-# （9 月 10 日 checkpoint），``-1017`` 是 10-17 的迭代版（更短输出、Terminal-Bench
-# +11.1）。要最新的就写明日期；代价是快照会被下线，届时改这一行 + apply。
-[models."deepseek-v4.1-flash-1017"]
-label = "DeepSeek V4.1 Flash 1017"
+# （9 月 10 日 checkpoint），``-1017`` 是 10-17 的迭代版，``-1214`` 是 12-14 的
+# 迭代版（Agent 长程任务、并行工具调用；1M 上下文 / 393216 最大输出不变）。
+# 要最新的就写明日期；代价是快照会被下线，届时改这一行 + apply。
+[models."deepseek-v4.1-flash-1214"]
+label = "DeepSeek V4.1 Flash 1214"
 provider = "aliyun"
-id = "deepseek-v4.1-flash-1017"
+id = "deepseek-v4.1-flash-1214"
 context = 1000000
 max_output = 393216
 # Claude Code 不认识非 Anthropic 的模型 id，默认按 200K 算（实测 warning：
@@ -88,15 +89,15 @@ claude_suffix = "[1M]"
 # fallback 写模型名，不写 provider：跨厂商兜底是刻意的 —— 主源挂了
 # 还有一条独立的路。
 [roles.primary]
-model = "deepseek-v4.1-flash-1017"
+model = "deepseek-v4.1-flash-1214"
 fallback = "deepseek-flash"
 
 [roles.coding]
-model = "deepseek-v4.1-flash-1017"
+model = "deepseek-v4.1-flash-1214"
 fallback = "deepseek-flash"
 
 [roles.aux]
-model = "deepseek-v4.1-flash-1017"
+model = "deepseek-v4.1-flash-1214"
 fallback = "deepseek-flash"
 
 # 官方直连车道：不经百炼。给「必须留在官方源」的消费方用。

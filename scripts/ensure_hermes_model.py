@@ -16,7 +16,7 @@ Hermes profile 配置是**宿主机手工文件**，``start.sh`` 只在文件不
     mimo-v2.5 / mimo-v2.5-pro   小米 MiMo 时期的主模型
     deepseek-v<数字>-…          已下线的 DeepSeek V 系列 id（带版本段的旧写法）
 
-⚠️ ``deepseek-v4.1-flash-1017`` **不在**迁移名单里：它是阿里云百炼侧的 canonical id
+⚠️ ``deepseek-v4.1-flash-1214`` **不在**迁移名单里：它是阿里云百炼侧的 canonical id
 （见 config/models.toml）。判据必须带连字符边界，否则每次 start.sh 都会把它
 改写成 ``deepseek-flash`` —— 端点还是百炼的，表现为 404 或"配置没生效"。
 
