@@ -232,7 +232,9 @@ def _write_yaml_atomic(path: Path, document: dict) -> None:
     fd, tmp_name = tempfile.mkstemp(dir=str(path.parent), prefix=".migrate_config_", suffix=".yaml")
     try:
         with os.fdopen(fd, "w", encoding="utf-8") as handle:
-            yaml.safe_dump(document, handle, sort_keys=False, allow_unicode=True)
+            # width 设大：PyYAML 默认在 80 列折行，会把长 command 字符串拆成
+            # 续行，随后 voice_config 的行编辑器认不出折行并写坏 YAML。
+            yaml.safe_dump(document, handle, sort_keys=False, allow_unicode=True, width=1_000_000)
         os.chmod(tmp_name, 0o644)
         os.replace(tmp_name, path)
     except Exception:

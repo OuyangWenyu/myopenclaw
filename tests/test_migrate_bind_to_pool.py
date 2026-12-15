@@ -95,7 +95,19 @@ def _write_legacy_home(
                 "home_channel": {"platform": "feishu", "chat_id": "oc_test"},
             }
         },
-        "tts": {"provider": "deepseek", "providers": {"deepseek": {"type": "command"}}},
+        "tts": {
+            "provider": "deepseek",
+            "providers": {
+                "deepseek": {
+                    "type": "command",
+                    "command": (
+                        "python3 /opt/hermes-voice/ds_voice.py tts --text-file {input_path} "
+                        "--out {output_path} --format {format} --voice {voice}"
+                    ),
+                    "output_format": "wav",
+                }
+            },
+        },
     }
     (profile / "config.yaml").write_text(
         yaml.safe_dump(config, sort_keys=False, allow_unicode=True), encoding="utf-8"
@@ -148,6 +160,9 @@ def test_migrate_profile_preserves_data_and_rewrites_for_pool(tmp_path: Path) ->
     assert config["fallback_model"]["model"] == "glm-5.3-flash"
     assert "gateway" not in config or "standalone" not in config.get("gateway", {})
     assert config["tts"]["provider"] == "deepseek"
+    assert config["tts"]["providers"]["deepseek"]["command"].endswith("--voice {voice}"), (
+        "长 command 必须保持单行，不能被 YAML 折行或行编辑器写坏"
+    )
 
     env = _parse_env(profile / ".env")
     assert env["HERMES_PROFILE"] == "aabbccdd"
