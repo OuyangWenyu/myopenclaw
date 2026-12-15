@@ -33,7 +33,8 @@ import yaml
 REPO_ROOT = Path(__file__).resolve().parent.parent
 DEFAULTS_PATH = REPO_ROOT / "agents" / "hermes-bind" / "defaults.yaml"
 
-# 形态 A（一助手一容器）：容器里只有一个 profile，它自己起网关，必须 standalone。
+# 池布局（一 owner 一容器）：容器里由根网关 multiplex 服务全部 profile；
+# profile 不自起网关，因此**不写** gateway.standalone。
 PROFILE_CONFIG = """\
 # v0.23 的当前配置版本。缺这一行时 Hermes 把配置判成旧格式并拒绝迁移，同样退出。
 # 升级 base 镜像时要跟着调（`hermes config get _config_version`）。

@@ -145,6 +145,30 @@ MCP 开关（`scripts/manage_assistant_git_mcp.py`）也按 profile 走：`profi
 
 1. 用户系统：寻址从 container 改成 `(container, profile)`，`assistant_creations` 增加 `container_id` / `profile`。
 
+## 从布局 A 迁移（旧 home → 池）
+
+早期扫码创建的助手是布局 A：`~/.hermes-agents/<8hex>/` 一个独立 home（`bind.json` + 根 `.env` 里的飞书凭据 + `profiles/owner/` 运行时数据），容器 `hermes-bind-<id>`、`command: gateway run --profile owner`。`scripts/migrate_bind_to_pool.py` 把它们读入一个池 home（默认 `~/.hermes-agents/local`，容器 `hermes-pool-local`），旧目录**只读、不改也不删**。
+
+前提：hermes 镜像必须是 **v0.23.0**（根网关 multiplex、`_config_version: 52`、`memory.provider: builtin` 都是 v0.23 才有的）；迁移前必须停旧容器（释放飞书长连接 + 冻结 SQLite），脚本检测到旧容器还在跑会拒绝，`--stop-legacy` 可代停：
+
+```bash
+docker compose -f ~/.hermes-agents/compose.yml -p hermes-bind stop
+uv run --with pyyaml python3 scripts/migrate_bind_to_pool.py \
+  --root ~/.hermes-agents --owner-id local --env-file .env
+docker compose -f ~/.hermes-agents/local/compose.yml -p hermes-pool-local up -d
+```
+
+脚本每个旧 agent 做四件事：
+
+1. 从旧根 `.env` + `bind.json` 取凭据（`FEISHU_APP_ID/SECRET`、白名单里的 `open_id`）和旧 `model` 块，调用 `bind_agent.materialize_profile` 生成规范的 `profiles/<id>/`（`.env` 的 `HERMES_PROFILE=<id>`、SOUL.md、`gateway_state.json`、0600 权限）。
+2. 复制旧 `profiles/owner/` 的运行时数据：sessions、memories、skills、cron（含 `jobs.json`）、`state.db*`、`response_store.db*`、`runs_idempotency.db*`、logs、bin、`SOUL.md` 等；**不**复制 `config.yaml`/`gateway_state.json` 和过期 `gateway.pid/lock/sock`。
+3. 以旧 profile 的 `config.yaml` 为底改 v0.23 池布局：`_config_version: 52`、`memory.provider: builtin`、`platforms.api_server.enabled: false`、去掉 `gateway.standalone`；保留模型/兜底/语音/`platforms.feishu.home_channel` 等自定义项，并跑一遍 `voice_config` 补全语音能力。
+4. 渲染池 `compose.yml`（`gateway run --replace` + `HERMES_POOL=1` + `com.myopenclaw.pool-owner` 标签）。
+
+验证就绪：读池 home 根 `gateway_state.json` 的 `served_profiles` 含各 `<id>` 且 `platforms["<id>:feishu"].state == "connected"`（或 `node scripts/feishu_register_app.mjs --pool-ready hermes-pool-local --profile-id <id>` 退出码 0）。
+
+**回滚**：`docker compose -f ~/.hermes-agents/local/compose.yml -p hermes-pool-local down`，再 `docker compose -f ~/.hermes-agents/compose.yml -p hermes-bind start`——旧 home 没动过。确认新池正常后把旧容器 `docker rm hermes-bind-<id>`，并把 `~/.hermes-agents/compose.yml` 改名（防误 `up`）。
+
 ## 停和删
 
 停容器：
