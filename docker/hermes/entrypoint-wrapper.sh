@@ -226,7 +226,7 @@ fi
 if [[ -f /opt/data/.env && -z "${HERMES_PROFILE:-}" ]]; then
   load_email_env /opt/data/.env
 fi
-if [[ -f /opt/data/.env && ! -f "${HIMALAYA_CONFIG}" && -z "${HERMES_PROFILE:-}" ]]; then
+if [[ "${HERMES_POOL:-}" != "1" && -f /opt/data/.env && ! -f "${HIMALAYA_CONFIG}" && -z "${HERMES_PROFILE:-}" ]]; then
   if [[ -n "${EMAIL_ADDRESS:-}" && -n "${EMAIL_PASSWORD:-}" && -n "${EMAIL_IMAP_HOST:-}" ]]; then
     mkdir -p "$(dirname "${HIMALAYA_CONFIG}")"
     cat > "${HIMALAYA_CONFIG}" << TOML
@@ -298,7 +298,7 @@ fi
 # Idempotent: appends [accounts.outlook] to an existing himalaya config
 # and writes ~/.config/ortie/config.toml. First-time auth is interactive
 # (`ortie auth get`) and is intentionally not run here.
-if [[ -z "${HERMES_PROFILE:-}" && -n "${EMAIL_OUTLOOK_ADDRESS:-}" ]]; then
+if [[ "${HERMES_POOL:-}" != "1" && -z "${HERMES_PROFILE:-}" && -n "${EMAIL_OUTLOOK_ADDRESS:-}" ]]; then
   # 失败降级：Outlook 是可选增强，配置错误不应拖垮整个 Hermes 容器
   if ! HERMES_DATA=/opt/data /opt/hermes/configure-outlook.sh; then
     echo "   ⚠️  Outlook 配置生成失败（检查 EMAIL_OUTLOOK_* 设置），跳过"
@@ -312,7 +312,7 @@ fi
 # fails with "Folder not exist" because the default sent folder name "Sent"
 # rarely matches real servers (QQ→"Sent Messages", Coremail→"Sent Items", etc.).
 # Detect actual folder names via `himalaya folder list` and add aliases.
-if command -v himalaya &>/dev/null && [[ -f "${HIMALAYA_CONFIG}" ]]; then
+if [[ "${HERMES_POOL:-}" != "1" ]] && command -v himalaya &>/dev/null && [[ -f "${HIMALAYA_CONFIG}" ]]; then
   # Get account names from config: lines like [accounts.xxx]
   HIMALAYA_ACCOUNTS="$(grep -oP '^\[accounts\.\K[^]]+' "${HIMALAYA_CONFIG}" 2>/dev/null || true)"
   for H_ACCT in ${HIMALAYA_ACCOUNTS}; do
@@ -323,7 +323,7 @@ if command -v himalaya &>/dev/null && [[ -f "${HIMALAYA_CONFIG}" ]]; then
       continue
     fi
     # List folders and detect sent/drafts/trash names
-    H_FOLDERS="$(himalaya folder list -a "${H_ACCT}" 2>/dev/null || true)"
+    H_FOLDERS="$(timeout 15 himalaya folder list -a "${H_ACCT}" 2>/dev/null || true)"
     if [[ -z "${H_FOLDERS}" ]]; then
       continue
     fi
