@@ -235,10 +235,15 @@ RUN chmod 755 /opt/hermes-voice/ds_voice.py && \
 # 链进默认 profile。HOME/cache 指到 /tmp 就是为了避开这个副作用。
 # unzip 是 postinstall 解 dws-skills.zip 的硬依赖（基础镜像没带；tar 有），
 # 装完即卸 —— 运行期不需要。
+# npm 12（v0.23.0 base）默认 allowScripts 策略会拦掉 postinstall: node install.js，
+# 导致 vendor/dws 未生成、`dws --version` exit 127（#108）。显式 --ignore-scripts
+# 装完再手动跑同一个 install.js，行为与旧 npm 自动跑 postinstall 一致。
 RUN apt-get update && \
     apt-get install -y --no-install-recommends unzip && \
     HOME=/tmp/dws-npm-home npm_config_cache=/tmp/dws-npm-cache \
-      npm install -g dingtalk-workspace-cli@1.0.26 && \
+      npm install -g --ignore-scripts dingtalk-workspace-cli@1.0.26 && \
+    HOME=/tmp/dws-npm-home npm_config_cache=/tmp/dws-npm-cache \
+      node "$(npm root -g)/dingtalk-workspace-cli/install.js" && \
     rm -rf /tmp/dws-npm-home /tmp/dws-npm-cache && \
     apt-get purge -y unzip && apt-get autoremove -y && rm -rf /var/lib/apt/lists/* && \
     mkdir -p /opt/dws-config && chown hermes:hermes /opt/dws-config && \
