@@ -183,6 +183,10 @@ myopenclaw/
 
 - [部署到服务器时要看什么](https://ouyangwenyu.github.io/myopenclaw/server-deploy/) — 服务器侧（天一/知汛两个公共 bot + 团队服务）vs 个人栈（hermes 等）的分界
 - [member-check 自检](https://ouyangwenyu.github.io/myopenclaw/member-check/) — 成员直连三项团队能力的连通 + 鉴权自检
+- [MCP 凭据统一管理方案（待实施）](docs/mcp-credential-management-plan.md) — 一个权威来源，自动分发各服务认证副本，覆盖开通、撤销、轮换与领用站同步
+- [网页注册与服务自动开通（待实施）](docs/user-registration-service-provisioning-plan.md) — 用户 ID 识别、新用户默认开通五服务、旧 key 保留，以及领用站与助手创建衔接
+- [助手创建与服务选择（待实施）](docs/assistant-service-selection-plan.md) — 默认基础聊天、按助手选择服务，以及配置验证、移除和实际权限边界
+- [用户系统与 myopenclaw 分工（待实施）](docs/user-system-repository-boundaries.md) — 独立仓库、Worker 调用关系、执行能力复用与 MVP 部署边界
 - [快速开始](https://ouyangwenyu.github.io/myopenclaw/setup/) — 新机器从零到运行
 - [架构](https://ouyangwenyu.github.io/myopenclaw/architecture/) — 服务拓扑、数据目录、安全边界
 - [服务](https://ouyangwenyu.github.io/myopenclaw/hermes-channels/) — Hermes / OpenClaw 渠道、邮件、联系人、飞书 CLI
