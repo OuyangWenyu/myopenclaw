@@ -25,7 +25,7 @@
 
 ```env
 # 客户端 URL：默认连团队服务器（Streamable HTTP，路径 /mcp）
-YUQUE_MCP_URL=https://jupyterhub.waterism.com:18001/mcp
+YUQUE_MCP_URL=https://<MCP_DOMAIN>:18001/mcp
 # 内网直连（需 UniVPN）：http://<MCP_HOST>:18001/mcp
 # Bearer key（向管理员申请；与天一的第二份拷贝必须同值）
 MCP_YUQUE_MCP_API_KEY=xxxxx
@@ -36,7 +36,7 @@ MCP_YUQUE_MCP_API_KEY=xxxxx
 # YUQUE_CHANGE_REPOS_JSON=[{"name":"技术交流","namespace":"kgo8gd/tnld77"},{"name":"建设方案","namespace":"kgo8gd/xnedwc"},{"name":"基础学习","namespace":"kgo8gd/owoc3p"}]
 ```
 
-`.env.tianyi-bot` 中：`TIANYI_BOT_YUQUE_MCP_URL=https://jupyterhub.waterism.com:18001/mcp`（自建时改 `http://yuque-mcp:18001/mcp`），`TIANYI_BOT_MCP_YUQUE_MCP_API_KEY` 与上面 key **同值**。
+`.env.tianyi-bot` 中：`TIANYI_BOT_YUQUE_MCP_URL=https://<MCP_DOMAIN>:18001/mcp`（自建时改 `http://yuque-mcp:18001/mcp`），`TIANYI_BOT_MCP_YUQUE_MCP_API_KEY` 与上面 key **同值**。
 
 ## 注册 MCP 服务
 

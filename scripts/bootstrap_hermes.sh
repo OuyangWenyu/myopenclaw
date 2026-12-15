@@ -14,8 +14,8 @@
 #   HERMES_HOME=$HOME/.hermes
 #
 # Usage:
-#   YUQUE_MCP_URL=https://jupyterhub.waterism.com:18001/mcp MCP_API_KEY=xxx ./scripts/bootstrap_hermes.sh
-#   ./scripts/bootstrap_hermes.sh --url https://jupyterhub.waterism.com:18001/mcp --api-key xxx
+#   YUQUE_MCP_URL=https://<MCP_DOMAIN>:18001/mcp MCP_API_KEY=xxx ./scripts/bootstrap_hermes.sh
+#   ./scripts/bootstrap_hermes.sh --url https://<MCP_DOMAIN>:18001/mcp --api-key xxx
 #   ./scripts/bootstrap_hermes.sh --dry-run
 #   ./scripts/bootstrap_hermes.sh --disable
 
@@ -39,7 +39,7 @@ Usage:
   bootstrap_hermes.sh [options]
 
 Options:
-  --url URL              Yuque MCP endpoint, e.g. https://jupyterhub.waterism.com:18001/mcp
+  --url URL              Yuque MCP endpoint, e.g. https://<MCP_DOMAIN>:18001/mcp
                          (default: $YUQUE_MCP_URL; see docs/yuque-mcp-hermes.md)
   --api-key KEY          MCP API key for Bearer auth. Not printed by the script.
   --hermes-home PATH     Hermes home directory. Default: auto-detect ~/.hermes first,
