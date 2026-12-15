@@ -26,7 +26,7 @@ myopenclaw 由主栈 16 个 Docker 服务 + zhixun 独立栈（默认 1 个 bot�
 | repo-scanner-mcp | 8001 | 研发日报 MCP 数据服务，来自 git-contribution-stats |
 | paper-queue-mcp | 8003（loopback） | 论文清单 MCP（FastMCP + streamable HTTP）。**独立容器是刻意的**：队列目录 `~/.myagentdata/paper-queue` 只挂给它（另有 backup-cron 的窄 rw 热备挂载）；道元通过 Bearer token 固定归属 Owen 写入，旧 OpenClaw HMAC 路径保留但默认休眠 |
 | yuque-mcp | —（仅容器网络） | 语雀知识库 MCP（本机 SSE，自持只读 token，不发布宿主端口）。快照 06:00 / 变更报告 07:00（北京，容器内调度）；来源 `yuque_mcp_server`，按 commit pin |
-| freshrss | 8081 | RSS 聚合，dailyinfo 数据源 |
+| freshrss | 8081 | RSS 聚合，dailyinfo 数据源（dailyinfo 独立栈，不在主 compose） |
 | uptime-kuma | 3001 | 服务监控面板，HTTP + Docker 容器状态 |
 | backup-cron | — | 定时快照备份 |
 
@@ -60,7 +60,7 @@ myopenclaw 由主栈 16 个 Docker 服务 + zhixun 独立栈（默认 1 个 bot�
 | `~/.myagentdata/paper-queue` | `/data` | paper-queue-mcp | 论文清单 SQLite（只挂给 MCP 容器，agent 走 MCP 接口；backup-cron 另有窄 rw 热备挂载） |
 | `~/.myagentdata/yuque-mcp/change_data` | `/app/yuque/change_data` | yuque-mcp | 语雀快照 + change_summary.db + snapshots/ 正文（db 在 backup-cron 热备清单） |
 | `~/.myagentdata/yuque-mcp/backup` | `/app/yuque/backup` | yuque-mcp | 语雀知识库备份工具输出（Markdown） |
-| `~/.myagentdata/dailyinfo` | — | freshrss | RSS 数据 |
+| `~/.myagentdata/dailyinfo` | — | dailyinfo 独立栈 | FreshRSS、publications、deliveries、conference/（含 stats 只读镜像）等；本仓只消费 MCP |
 | `~/.config/gh` | `/opt/gh-config` | hermes, claude-code | GitHub CLI 认证 |
 | `~/.config/opencode` | `/opt/opencode-config` | hermes | opencode 配置 |
 | `~/.lark-cli` | `/opt/lark-config` | hermes | lark-cli 配置 |

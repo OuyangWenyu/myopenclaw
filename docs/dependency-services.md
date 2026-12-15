@@ -1,6 +1,6 @@
 # 依赖服务容器化
 
-> 最后更新：2026-11-08（aisecretary / dailyinfo 的两种托管方式）
+> 最后更新：2026-12-15（dailyinfo 7 类 canonical 分类、会议统计镜像与自检通道分工）
 
 本仓依赖若干兄弟仓库提供的服务。按「谁负责拉起」分成两种模式，新增依赖服务时先选模式再写 compose。
 
@@ -39,12 +39,14 @@ aisecretary:
 ```text
 dailyinfo compose（~/code/dailyinfo/compose.yml）
 ├─ freshrss        RSS 采集，127.0.0.1:8081
-├─ scheduler       supercronic：5 个 run + 3 个 Discord push
+├─ scheduler       supercronic：6 个 run + 3 个 Discord push
 ├─ collector       手工排障（profiles: [jobs]）
 └─ dailyinfo-mcp   只读 MCP，127.0.0.1:8768
 ```
 
-myopenclaw 侧只做三件事：
+dailyinfo 的 canonical 分类共 7 类（`papers` / `ai_news` / `code` / `resource` / `arxiv` / `funding` / `conference`）；`funding` 与 `conference` 不推 Discord，只走 dailyinfo-web 与道元。conference 统计流水线尚未排入 dailyinfo crontab；`dailyinfo-mcp` 额外只读挂载 `conference/stats` 镜像，镜像存在时才注册 6 个会议统计工具。
+
+myopenclaw 侧只做四件事：
 
 1. **启动**：`scripts/start.sh` 在拉起主栈前执行
    ```bash
@@ -54,6 +56,7 @@ myopenclaw 侧只做三件事：
    失败只警告，**不阻断主栈**。
 2. **不停止**：`scripts/stop.sh` 只停 myopenclaw；dailyinfo 是独立栈，需要时手动 `cd ~/code/dailyinfo && docker compose stop`。
 3. **MCP 客户端**：道元（Hermes daoyuan）与虾酱（OpenClaw 主网关）通过 `DAILYINFO_MCP_URL` / `DAILYINFO_MCP_KEY` 读取；注册脚本为 `scripts/ensure_hermes_dailyinfo.py` / `scripts/ensure_openclaw_dailyinfo.py`，由 `start.sh` 幂等调用。
+4. **推送自检**：宿主机 07:45 运行 `scripts/check_dailyinfo_push.py`（Discord 仅覆盖有推送 job 的 5 类；网页与道元覆盖全部 canonical 分类），`--fix` 做一次幂等补救。
 
 数据根仍是 `~/.myagentdata/dailyinfo`（沿用历史 `users/owen/db.sqlite`），`backup-data.sh` 继续覆盖（`HOT_DBS_RO` 里的 freshrss 通配仍有效）。
 

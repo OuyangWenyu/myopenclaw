@@ -52,8 +52,8 @@ backup-all-docker.sh
 | Data | `~/.myagentdata/` 整目录 rsync（论文清单 `paper-queue/queue.sqlite` 与 `-wal`/`-shm` 除外 —— 它单独用 `sqlite3 .backup` 热备；语雀 `yuque-mcp/change_data/` 的正文快照随 rsync 上云、`change_summary.db` 同样走热备） |
 | Uptime Kuma | `~/.uptime-kuma/kuma.db`（备份时短暂 `docker stop uptime-kuma` → `sqlite3 .backup` → `docker start`；跨容器并发读 WAL 会得到坏快照；快照 `PRAGMA quick_check` 验收；默认保留 7 天，约 120MB/天）。2026-11-08 / 2026-12-02 两次 `SQLITE_NOTADB` 后收编 |
 
-> **活库热备**（2026-09-21 事故 + 全量审计固化）：所有被备份的活 SQLite 都走热备
-> 清单（所在脚本的 rsync 里排除裸库与 sidecar）：
+> **活库热备**（2026-09-21 事故 + 全量审计固化）：被备份的活 SQLite 原则上都走
+> 热备清单（所在脚本的 rsync 里排除裸库与 sidecar）；已知例外见下：
 > - `data`（backup-data.sh）`HOT_DBS_RW`（WAL 模式，读者也要写 `-shm` ⇒ 各有一条
 >   compose 窄 rw 挂载）：`paper-queue/queue.sqlite`、`tdai-memory/vectors.db`、
 >   `tdai-memory/memories.sqlite`（尚未出现，先收编）、`repo-scanner/repos.sqlite`；
@@ -67,6 +67,10 @@ backup-all-docker.sh
 > - `uptime-kuma`（`uptime-kuma/scripts/backup.sh`）：`kuma.db`（WAL ⇒
 >   `~/.uptime-kuma` 一条 rw 挂载；`.backup` 先落 `/tmp` 再入快照，快照立即
 >   `PRAGMA quick_check`，非 `ok` 即删快照并 fail loud）
+>
+> 已知例外（待收编）：dailyinfo 的 `conference/conference.sqlite3` 为 WAL，当前
+> 仍随 `~/.myagentdata` 整目录 rsync，未进 `HOT_DBS_*`；`conference/stats/conference_stats.sqlite3`
+> 是 DELETE 模式、由 dailyinfo 原子替换，可安全 rsync。
 >
 > 三条规则：① 热备**先写 `.tmp`、成功才 `mv`** —— `.backup` 会先建目标文件再读源，
 > 失败时直接写最终名会留下 0 字节假库（恢复方读成「是空的」，比缺文件更阴险）；

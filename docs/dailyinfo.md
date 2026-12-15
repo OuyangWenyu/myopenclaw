@@ -1,13 +1,14 @@
 # dailyinfo（独立栈 + MCP 消费）
 
-> 最后更新：2026-11-08（调度与 FreshRSS 迁到 dailyinfo 独立 compose 栈）
+> 最后更新：2026-12-15（dailyinfo 7 类 canonical 分类，含 `conference` 会议统计快照与 6 个专用 MCP 工具）
 >
 > 托管模式的取舍见 [依赖服务容器化](dependency-services.md)。
 
-[dailyinfo](https://github.com/iHeadWater/dailyinfo) 现在是**自包含服务栈**：采集、生成、Discord 推送、RSS 数据源和只读 MCP 都在 dailyinfo 仓自己的 compose 里，由 dailyinfo 容器内的 scheduler 负责每日执行。**myopenclaw 不再托管 dailyinfo 的定时任务，也不再运行 FreshRSS**；本仓只做两件事：
+[dailyinfo](https://github.com/iHeadWater/dailyinfo) 现在是**自包含服务栈**：采集、生成、Discord 推送、RSS 数据源和只读 MCP 都在 dailyinfo 仓自己的 compose 里，由 dailyinfo 容器内的 scheduler 负责每日执行。**myopenclaw 不再托管 dailyinfo 的定时任务，也不再运行 FreshRSS**；本仓只做三件事：
 
 1. 通过 MCP 读取 dailyinfo 简报（道元、虾酱）
 2. 用 `backup-data.sh` 备份 `~/.myagentdata/dailyinfo`（数据由 dailyinfo 写入）
+3. 每天 07:45 用 `scripts/check_dailyinfo_push.py` 核对三路推送并做幂等补救（见下文）
 
 ## dailyinfo 栈的形态
 
@@ -28,9 +29,14 @@ dailyinfo compose（~/code/dailyinfo，docker compose up -d）
 | 03:45 | code |
 | 04:00 | papers |
 | 04:30 | ai_news |
+| 04:45 | funding |
 | 05:30 | push_early（ai_news / code / resource） |
 | 06:00 | push_papers |
 | 07:00 | push_arxiv |
+
+`funding` 与 `conference` 不走 Discord；pipeline 6（conference）与
+`conference-stats` 尚未接入 dailyinfo 的 crontab（dailyinfo follow-up #101），
+需要手动运行或由外部 cron 触发。
 
 - 数据根：`~/.myagentdata/dailyinfo`（`users/owen/` 是历史 FreshRSS 库，切换后原样沿用）
 - 调度实现、补跑、健康检查、单写者锁：见 dailyinfo 的 `docs/production.md`
@@ -69,15 +75,23 @@ DAILYINFO_MCP_KEY=<dailyinfo keys.json 里的个人 key>
 
 两者都遵循 **URL 非空 = 开关**：`.env` 里留空则移除受管条目。
 
+## 分类、通道与 MCP 工具
+
+dailyinfo 的 canonical 分类共 7 类：`papers`、`ai_news`、`code`、`resource`、`arxiv`、`funding`、`conference`。
+
+- **通道分工**：Discord 只有前 5 类有推送出口；`funding` 与 `conference` 没有 Discord 出口，只生成 canonical 简报（由 dailyinfo-web 发布）并由道元 digest 消费。
+- **conference 快照日语义**：`conference` 只在会议统计快照日生成 `conference-{snapshot_date}` canonical 简报；非快照日没有该分类。pipeline 6 / `conference-stats` 尚未排入 dailyinfo crontab（follow-up #101），需要手动运行或外部 cron。
+- **MCP 工具**：基础 `dailyinfo_list_briefings` / `dailyinfo_get_briefing` 可直接读取 conference canonical 简报；`generated` 模式下且只读镜像 `~/.myagentdata/dailyinfo/conference/stats/conference_stats.sqlite3` 存在时，dailyinfo-mcp 还会注册 6 个会议统计专用工具（`dailyinfo_conference_overview` / `dailyinfo_list_conference_institutions` / `dailyinfo_get_conference_institution` / `dailyinfo_list_conference_fields` / `dailyinfo_get_conference_field` / `dailyinfo_search_conference_papers`）。镜像缺失时这 6 个工具不注册；本仓不需要额外配置。
+
 ## 道元私聊全量镜像
 
-除了让 agent 按需查询，道元还会每天 **07:30（北京）** 把当天全部 6 类简报的正文**原样**推到「道元 bot 与用户的飞书私聊」（`funding` 申报与截止类没有 Discord 出口，2026-12 随 dailyinfo #103 加入镜像）。这是一条 **Hermes no-agent cron**（`dailyinfo-digest`），脚本 stdout 由 Hermes 直接投递，**不经过 LLM**：
+除了让 agent 按需查询，道元还会每天 **07:30（北京）** 把当天全部 7 类简报的正文**原样**推到「道元 bot 与用户的飞书私聊」（`funding` 与 `conference` 没有 Discord 出口，只走 dailyinfo-web 与道元；前者 2026-12 随 dailyinfo #103 加入镜像，后者是会议统计快照）。这是一条 **Hermes no-agent cron**（`dailyinfo-digest`），脚本 stdout 由 Hermes 直接投递，**不经过 LLM**：
 
 ```text
 Hermes cron（30 23 * * * UTC）
   → ~/.hermes/profiles/daoyuan/scripts/dailyinfo_digest.py
   → dailyinfo MCP: list_briefings + get_briefing（跟随 next_cursor 取全文）
-  → stdout（6 类正文）
+  → stdout（7 类正文）
   → Hermes 飞书适配器按 8000 字符自动分片
   → 道元私聊
 ```
@@ -93,7 +107,7 @@ DAOYUAN_FEISHU_DM_CHAT_ID=oc_...   # 用 hermes -p daoyuan send --list feishu �
   **不依赖 Discord 推送成功**
 - body 会做**飞书友好清洗**（只影响镜像，不改 dailyinfo 原文）：`   > 摘要` 转成
   `**摘要：** 摘要`（飞书卡片不渲染 blockquote），`&lt;i&gt;` / `<em>` / `<sub>` 等
-  HTML 解码后去标签（否则会显示成源码）
+  HTML 解码后去标签（循环到稳定，避免 `&lt;&lt;b&gt;…` 这类嵌套转义再次还原成标签；否则会显示成源码）
 - 占位/无更新正文不投递；缺失的分类显示 `📭 … 今日暂无简报`
 - `STALE_CURSOR` / `CONTENT_CHANGED`（读取期间内容变化）会退避重读 2 次（1s、2s），
   仍失败才降级；错误码取 MCP 包装文本（`Error executing tool …: CODE`）的末尾，
@@ -141,7 +155,7 @@ agent 定时任务做根因诊断（见下）。
 ```text
 launchd ai.myopenclaw.dailyinfo-push-check（07:45）
   → python3 scripts/check_dailyinfo_push.py --fix
-      Discord: deliveries/discord/<cat>-<date>.json 必须 success → 否则重跑 scheduler job
+      Discord（仅 5 个有出口的分类）: deliveries/discord/<cat>-<date>.json 必须 success → 否则重跑 scheduler job
       网页:    deliveries/web/<cat>-<date>.json（等 07:40 的 publish 跑完）→ 否则 launchctl start
       道元:    daoyuan cron executions.db 当天最后一条必须 completed → 否则 hermes cron run
   → logs/dailyinfo-push-check.log（人读）+ logs/dailyinfo-push-check.json（状态）
@@ -149,6 +163,9 @@ launchd ai.myopenclaw.dailyinfo-push-check（07:45）
 
 - **预期分类**由当天的 canonical publication 决定（`publications/briefings/<Y>/<M>/<D>/<cat>/briefing.json`）；
   某类当天没有内容（例如 arxiv 为空）就**不检查**，不会误报
+- **通道分工**：Discord 只检查有推送 job 的 5 类（`papers` / `ai_news` / `code` /
+  `resource` / `arxiv`）；`funding` 与 `conference` 没有 Discord 出口，只检查网页与道元。
+  若当天只有非 Discord 分类，Discord 通道记为 success（不适用），不会误报
 - **修复动作**：Discord → `python -m scripts.scheduler run-job push_early|push_papers|push_arxiv`
   （同时把 scheduler 的失败状态记成成功）；网页 → `launchctl start ai.dailyinfo.web-publish`；
   道元 → `hermes -p daoyuan cron run <job_id>`
@@ -188,6 +205,7 @@ docker compose -f ~/code/myopenclaw/docker-compose.yml exec hermes-daoyuan \
 # 虾酱
 docker compose -f ~/code/myopenclaw/docker-compose.yml exec openclaw-gateway \
   node /app/openclaw.mjs mcp probe dailyinfo --json
+# 镜像存在且 generated 模式时，probe 的 tools 列表应额外包含 6 个 dailyinfo_*_conference_* 工具
 
 # MCP 活着 + key 已配置：不带 token 应得 401
 curl -s -o /dev/null -w '%{http_code}\n' http://127.0.0.1:8768/mcp
@@ -197,8 +215,10 @@ curl -s -o /dev/null -w '%{http_code}\n' http://127.0.0.1:8768/mcp
 
 - `~/.myagentdata/dailyinfo/freshrss/data/users/owen/db.sqlite`：**历史 FreshRSS 数据**，dailyinfo 的 `dailyinfo-freshrss` 与 scheduler 通过同一 bind mount 读写（不是拷贝）
 - `publications/`、`deliveries/`：canonical 简报与投递记录，dailyinfo-mcp 只读挂载
+- `conference/conference.sqlite3`：OpenReview 投稿/评审 + `archive_*` 会议统计快照（schema v4）；WAL 模式
+- `conference/stats/`：按 `{source}/{snapshot_date}/` 的 CSV/JSON 导出，以及 archive-only 只读镜像 `conference_stats.sqlite3`（DELETE journal，原子替换）
 - `state/scheduler_state.json`：调度状态（原子写入）
-- myopenclaw 的 `scripts/backup-data.sh` 继续覆盖整个 `~/.myagentdata`，其中 `dailyinfo/freshrss/data/users/*/db.sqlite` 在 `HOT_DBS_RO` 热备清单里
+- myopenclaw 的 `scripts/backup-data.sh` 继续覆盖整个 `~/.myagentdata`，其中 `dailyinfo/freshrss/data/users/*/db.sqlite` 在 `HOT_DBS_RO` 热备清单里；conference 统计镜像为 DELETE 模式可随 rsync，主 `conference.sqlite3` 为 WAL 且当前不在热备清单
 
 ## 故障排查
 
@@ -209,7 +229,8 @@ curl -s -o /dev/null -w '%{http_code}\n' http://127.0.0.1:8768/mcp
 | MCP 401 | key 不对/未传；核对 `.env` 的 `DAILYINFO_MCP_KEY` 与 dailyinfo `keys.json` |
 | MCP 超时 | `dailyinfo-mcp` 没起，或 `DAILYINFO_MCP_ALLOWED_HOSTS` 没包含 `host.docker.internal:8768` |
 | FreshRSS 库异常 | 先停 dailyinfo 栈；本仓备份在 `~/.myagentdata/dailyinfo`，另有切换前安全副本 |
+| conference 当天暂无简报 | 非快照日属正常；快照日确认已跑 `dailyinfo run -p 6`（或 `conference-stats`），且 `conference/stats/conference_stats.sqlite3` 存在 |
 
 ## 不在本仓维护
 
-dailyinfo 的 secret、数据源、抓取/摘要/推送逻辑、调度代码全部由 dailyinfo 仓自己管理。本仓只维护 MCP 客户端注册、备份覆盖和文档入口。
+dailyinfo 的 secret、数据源、抓取/摘要/推送逻辑、调度代码全部由 dailyinfo 仓自己管理；dailyinfo-web 的 generated 内容由 dailyinfo 的 WebPublisher 写入。本仓只维护 MCP 客户端注册、备份覆盖、推送自检和文档入口。

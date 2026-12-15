@@ -13,9 +13,11 @@ dailyinfo 是独立 compose 栈（``~/code/dailyinfo``）：
 * 道元镜像：Hermes no-agent cron ``dailyinfo-digest``（07:30），执行记录在
   ``~/.hermes/profiles/daoyuan/cron/executions.db``
 
-本脚本按**当天有 canonical publication 的分类**逐项核对上面三路，并在
-``--fix`` 时做一次幂等补救（重跑 scheduler job / 触发 web publish / 重发道元
-digest）。它不判断内容质量，也不改 dailyinfo 的数据。
+本脚本按**当天有 canonical publication 的分类**核对：web 按全部分类核对，道元
+核对整条 digest job；Discord 只核对有推送 job 的分类（``funding`` /
+``conference`` 没有 Discord 出口，只走 dailyinfo-web 与道元）。``--fix`` 时做
+一次幂等补救（重跑 scheduler job / 触发 web publish / 重发道元 digest）。它不
+判断内容质量，也不改 dailyinfo 的数据。
 
 用法
 ----
@@ -47,9 +49,20 @@ from typing import Any, Iterable
 # Asia/Shanghai 没有夏令时，固定偏移即可，避免 macOS 上缺 tzdata。
 CST = timezone(timedelta(hours=8))
 
-CANONICAL_CATEGORIES = ("papers", "ai_news", "code", "resource", "arxiv")
+# 与 dailyinfo scripts/publication/models.py 的 CANONICAL_CATEGORIES 对齐。
+# funding 与 conference 没有 Discord 出口：只生成 canonical 简报，由
+# dailyinfo-web（网页）和道元 digest 消费。
+CANONICAL_CATEGORIES = (
+    "papers",
+    "ai_news",
+    "code",
+    "resource",
+    "arxiv",
+    "funding",
+    "conference",
+)
 
-# dailyinfo 的 scheduler 把五个分类分成三个推送 job。
+# dailyinfo 的 scheduler 只把有 Discord 出口的五个分类分成三个推送 job。
 CATEGORY_JOB = {
     "ai_news": "push_early",
     "code": "push_early",
@@ -341,6 +354,18 @@ def discord_tls_probe(cfg: Config) -> str:
 def collect_delivery(cfg: Config, sink: str, day: str, categories: list[str]):
     entries = delivery_entries(cfg.data_root, sink, day, categories)
     return {"status": channel_overall(entries), "categories": entries}
+
+
+def discord_delivery(cfg: Config, day: str, categories: Iterable[str]):
+    """只核对有 Discord 推送 job 的分类；其余分类不要求 Discord 投递。"""
+    selected = [category for category in categories if category in CATEGORY_JOB]
+    if not selected:
+        return {
+            "status": "success",
+            "categories": {},
+            "detail": "当日没有需要 Discord 推送的分类（funding / conference 不走 Discord）",
+        }
+    return collect_delivery(cfg, "discord", day, selected)
 
 
 def query_executions(db_path: Path, job_id: str) -> list[dict[str, Any]]:
@@ -657,7 +682,7 @@ def check(cfg: Config, day: str, *, fix: bool, wait: bool) -> dict[str, Any]:
         _wait_for_digest(cfg, day)
 
     report["channels"] = {
-        "discord": collect_delivery(cfg, "discord", day, categories),
+        "discord": discord_delivery(cfg, day, categories),
         "web": collect_delivery(cfg, "web", day, categories),
         "daoyuan": collect_digest(cfg, day, probe=True),
     }
@@ -680,7 +705,7 @@ def check(cfg: Config, day: str, *, fix: bool, wait: bool) -> dict[str, Any]:
                 if before.get(key) and not after.get(key):
                     after[key] = before[key]
         report["channels"] = {
-            "discord": collect_delivery(cfg, "discord", day, categories),
+            "discord": discord_delivery(cfg, day, categories),
             "web": collect_delivery(cfg, "web", day, categories),
             "daoyuan": after,
         }

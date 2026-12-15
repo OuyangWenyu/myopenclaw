@@ -60,6 +60,13 @@ class TestExpectedCategories:
         _write_briefing(tmp_path, "2026-11-15", "ai_news")
         assert checker.expected_categories(tmp_path, "2026-11-15") == ["papers", "ai_news"]
 
+    def test_non_discord_categories_are_expected(self, tmp_path):
+        _write_briefing(tmp_path, "2026-12-15", "funding")
+        _write_briefing(tmp_path, "2026-12-15", "conference")
+        assert checker.expected_categories(tmp_path, "2026-12-15") == [
+            "funding", "conference",
+        ]
+
     def test_unknown_day_is_empty(self, tmp_path):
         assert checker.expected_categories(tmp_path, "2026-11-15") == []
 
@@ -92,6 +99,21 @@ class TestDeliveryEntries:
         entries = checker.delivery_entries(tmp_path, "web", "2026-11-15", ["papers"])
         assert entries["papers"]["status"] == "pending"
         assert checker.channel_overall(entries) == "missing"
+
+    def test_discord_skips_categories_without_channel(self, tmp_path):
+        cfg = checker.Config(
+            data_root=tmp_path,
+            dailyinfo_repo=tmp_path,
+            myopenclaw_repo=tmp_path,
+            daoyuan_cron_dir=tmp_path,
+        )
+        skipped = checker.discord_delivery(cfg, "2026-12-15", ["funding", "conference"])
+        assert skipped["status"] == "success"
+        assert skipped["categories"] == {}
+
+        mixed = checker.discord_delivery(cfg, "2026-12-15", ["papers", "funding", "conference"])
+        assert mixed["status"] == "missing"
+        assert set(mixed["categories"]) == {"papers"}
 
 
 class TestChannelOverall:
@@ -199,5 +221,18 @@ class TestKnownIssuesWiring:
         assert "CONTENT_CHANGED" in checker.KNOWN_ISSUES
         assert "st_ino" in checker.KNOWN_ISSUES["CONTENT_CHANGED"]
 
-    def test_category_job_mapping_covers_all_categories(self):
-        assert set(checker.CATEGORY_JOB) == set(checker.CANONICAL_CATEGORIES)
+    def test_canonical_categories_cover_dailyinfo_contract(self):
+        assert set(checker.CANONICAL_CATEGORIES) == {
+            "papers",
+            "ai_news",
+            "code",
+            "resource",
+            "arxiv",
+            "funding",
+            "conference",
+        }
+        assert set(checker.CATEGORY_JOB).issubset(checker.CANONICAL_CATEGORIES)
+        assert set(checker.CANONICAL_CATEGORIES) - set(checker.CATEGORY_JOB) == {
+            "funding",
+            "conference",
+        }
