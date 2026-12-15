@@ -50,15 +50,22 @@ RUN apt-get update && \
 
 # ── Install opencode (AI coding agent) via npm ──────────────
 # opencode-ai is the official npm package (Node.js 18+ required, already in base)
-RUN npm install -g opencode-ai gitcode-cli
+# npm 12 默认拦 postinstall（拷平台二进制到 bin/opencode.exe），--ignore-scripts
+# 装完显式跑同一个 postinstall.mjs；否则运行 opencode 会报
+# "opencode-ai's postinstall script was not run."
+RUN npm install -g --ignore-scripts opencode-ai gitcode-cli && \
+    node /usr/local/lib/node_modules/opencode-ai/postinstall.mjs
 
 # ── Install Feishu/Lark CLI via npm ─────────────────────────
 # @larksuite/cli is the official Feishu CLI tool (200+ commands, 24 Agent Skills)
 # Two-step install: npm package + binary bootstrap via `install` command
 # curl is required by the postinstall script to download the lark binary
+# npm 12 拦 postinstall（下载原生 lark-cli 二进制到 bin/）→ 显式跑 install.js；
+# 随后的 npx install 负责装 skills（二进制已在时它报 Already installed 即跳过）。
 RUN apt-get update && \
     apt-get install -y --no-install-recommends curl && \
-    npm install -g @larksuite/cli && \
+    npm install -g --ignore-scripts @larksuite/cli && \
+    node /usr/local/lib/node_modules/@larksuite/cli/scripts/install.js && \
     npx @larksuite/cli@latest install && \
     apt-get purge -y curl && \
     rm -rf /var/lib/apt/lists/*
