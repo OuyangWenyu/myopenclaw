@@ -29,6 +29,12 @@ FROM nousresearch/hermes-agent:v0.23.0
 # but Dockerfile USER may be set to hermes — switch to root for installs.
 USER root
 
+# v0.23 base moves node under /opt/hermes/tools/node-*; npm's default global
+# prefix follows it and is NOT on PATH — every `npm install -g` below
+# (opencode / gc / lark-cli / memory-tencentdb / dws) would land out of PATH.
+# Pin the prefix back to /usr/local (same layout as the v0.21 base).
+ENV NPM_CONFIG_PREFIX=/usr/local
+
 # ── Install GitHub CLI from official APT repository ──────────
 # https://github.com/cli/cli/blob/trunk/docs/install_linux.md
 RUN apt-get update && \
