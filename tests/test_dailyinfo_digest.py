@@ -315,6 +315,14 @@ class TestFeishuSanitize:
     def test_raw_tags_are_stripped(self):
         assert digest.sanitize_body_for_feishu("<em>X</em> <b>Y</b>") == "X Y"
 
+    def test_nested_entities_do_not_reconstruct_tags(self):
+        out = digest.sanitize_body_for_feishu(
+            "&lt;&lt;b&gt;script&gt;alert(1)&lt;/script&gt;"
+        )
+        assert "<script" not in out
+        assert "<b>" not in out
+        assert "alert(1)" in out
+
     def test_blockquote_becomes_visible_summary(self):
         text = "1. **Title**\n   > 该研究通过 CRISPR 实现持久降脂。"
         out = digest.sanitize_body_for_feishu(text)

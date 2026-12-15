@@ -271,9 +271,13 @@ def sanitize_body_for_feishu(body: str) -> str:
     text = _BLOCKQUOTE_RE.sub(
         lambda match: f"{match.group(1)}**摘要：** {match.group(2)}".rstrip(), body
     )
-    text = html.unescape(text)
-    text = _BR_RE.sub("\n", text)
-    text = _HTML_TAG_RE.sub("", text)
+    while True:
+        decoded = html.unescape(text)
+        decoded = _BR_RE.sub("\n", decoded)
+        cleaned = _HTML_TAG_RE.sub("", decoded)
+        if cleaned == text:
+            break
+        text = cleaned
     return text
 
 
