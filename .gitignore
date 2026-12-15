@@ -43,6 +43,9 @@ __pycache__/
 .agents/
 AGENTS.md
 
+# ── Obsidian 本地 vault 配置（个人工作区，不入库）──
+.obsidian/
+
 # Node
 node_modules/
 
