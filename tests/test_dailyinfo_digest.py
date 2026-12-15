@@ -376,3 +376,11 @@ class TestMain:
         monkeypatch.setattr(digest, "_collect_with_session", boom)
         assert digest.main(["--date", "2026-11-08"]) == 1
         assert "connection refused" in capsys.readouterr().err
+
+
+def test_conference_is_last_and_non_snapshot_days_show_missing_notice():
+    assert digest.CATEGORY_ORDER[-1] == "conference"
+    text = digest.render_digest(
+        "2026-12-15", [digest.Section("conference", "missing")]
+    )
+    assert "📭 **conference**：今日暂无简报" in text

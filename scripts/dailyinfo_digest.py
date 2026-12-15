@@ -36,7 +36,16 @@ CST = timezone(timedelta(hours=8))
 
 # 前五类与 dailyinfo Discord 推送节奏一致：早报 → papers → arxiv。
 # funding（申报与截止）没有 Discord 出口，只有 canonical 简报，放最后。
-CATEGORY_ORDER = ("ai_news", "code", "resource", "papers", "arxiv", "funding")
+# conference 统计只在快照日出 canonical 简报，非快照日显示“今日暂无简报”。
+CATEGORY_ORDER = (
+    "ai_news",
+    "code",
+    "resource",
+    "papers",
+    "arxiv",
+    "funding",
+    "conference",
+)
 
 LIST_LIMIT = 100
 BODY_PAGE_LIMIT = 20000  # get_briefing 服务端上限
