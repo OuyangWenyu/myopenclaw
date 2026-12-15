@@ -235,3 +235,22 @@ class TestSweepAgainstRealBootTiming:
         assert "本 profile gateway 未在岗" in r.stdout
         # 拉起之后仍应只留自家的服务在跑
         assert "s6-svc -dk gateway-default" in log
+
+
+class TestSlotRootAutoDetect:
+    """回归 2026-11-16 实测：v0.23 起 s6 槽根在 /run/hermes-service。
+
+    写死 /run/service 会让 found 恒为 0 —— 清扫空等 900s 后一行没干（主容器与
+    扫码容器都踩到）。槽根必须在 GW_SVC_ROOT 未注入时自动探测，并保留旧镜像
+    的 /run/service 回退（be3f7a7）。
+    """
+
+    def test_sweep_block_detects_v023_slot_root_with_fallback(self):
+        block = _extract_block()
+        assert 'GW_SVC_ROOT="${GW_SVC_ROOT:-}"' in block, (
+            "GW_SVC_ROOT 默认写死路径会让 v0.23 的清扫永远扫不到槽"
+        )
+        assert "/run/hermes-service/gateway-*" in block
+        assert "GW_SVC_ROOT=/run/hermes-service" in block
+        assert "GW_SVC_ROOT=/run/service" in block, "旧镜像布局的回退不能丢"
+

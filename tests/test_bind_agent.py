@@ -357,9 +357,11 @@ def test_apply_credential_creates_one_pool_profile(tmp_path: Path) -> None:
 # ── Layout C: one container, one home, many profiles, one multiplex gateway ──
 
 
-def test_pool_profile_keeps_everything_under_profiles(tmp_path: Path) -> None:
+def test_pool_profile_keeps_everything_under_profiles(tmp_path: Path, monkeypatch) -> None:
     """One assistant = one profile; nothing of it lands in the home root."""
     bind_agent = _load()
+    # 不跑真实 docker chown（_share_pool_home 会把 .env 加 g+rw，模式还取决于本机镜像）
+    monkeypatch.setattr(bind_agent, "_share_pool_home", lambda home: None)
     record = bind_agent.materialize_profile(
         tmp_path,
         _credential(),

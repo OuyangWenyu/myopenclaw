@@ -29,6 +29,12 @@ FROM nousresearch/hermes-agent:v0.23.0
 # but Dockerfile USER may be set to hermes — switch to root for installs.
 USER root
 
+# v0.23 base moves node under /opt/hermes/tools/node-*; npm's default global
+# prefix follows it and is NOT on PATH — every `npm install -g` below
+# (opencode / gc / lark-cli / memory-tencentdb / dws) would land out of PATH.
+# Pin the prefix back to /usr/local (same layout as the v0.21 base).
+ENV NPM_CONFIG_PREFIX=/usr/local
+
 # ── Install GitHub CLI from official APT repository ──────────
 # https://github.com/cli/cli/blob/trunk/docs/install_linux.md
 RUN apt-get update && \
@@ -44,15 +50,22 @@ RUN apt-get update && \
 
 # ── Install opencode (AI coding agent) via npm ──────────────
 # opencode-ai is the official npm package (Node.js 18+ required, already in base)
-RUN npm install -g opencode-ai gitcode-cli
+# npm 12 默认拦 postinstall（拷平台二进制到 bin/opencode.exe），--ignore-scripts
+# 装完显式跑同一个 postinstall.mjs；否则运行 opencode 会报
+# "opencode-ai's postinstall script was not run."
+RUN npm install -g --ignore-scripts opencode-ai gitcode-cli && \
+    node /usr/local/lib/node_modules/opencode-ai/postinstall.mjs
 
 # ── Install Feishu/Lark CLI via npm ─────────────────────────
 # @larksuite/cli is the official Feishu CLI tool (200+ commands, 24 Agent Skills)
 # Two-step install: npm package + binary bootstrap via `install` command
 # curl is required by the postinstall script to download the lark binary
+# npm 12 拦 postinstall（下载原生 lark-cli 二进制到 bin/）→ 显式跑 install.js；
+# 随后的 npx install 负责装 skills（二进制已在时它报 Already installed 即跳过）。
 RUN apt-get update && \
     apt-get install -y --no-install-recommends curl && \
-    npm install -g @larksuite/cli && \
+    npm install -g --ignore-scripts @larksuite/cli && \
+    node /usr/local/lib/node_modules/@larksuite/cli/scripts/install.js && \
     npx @larksuite/cli@latest install && \
     apt-get purge -y curl && \
     rm -rf /var/lib/apt/lists/*
@@ -235,10 +248,15 @@ RUN chmod 755 /opt/hermes-voice/ds_voice.py && \
 # 链进默认 profile。HOME/cache 指到 /tmp 就是为了避开这个副作用。
 # unzip 是 postinstall 解 dws-skills.zip 的硬依赖（基础镜像没带；tar 有），
 # 装完即卸 —— 运行期不需要。
+# npm 12（v0.23.0 base）默认 allowScripts 策略会拦掉 postinstall: node install.js，
+# 导致 vendor/dws 未生成、`dws --version` exit 127（#108）。显式 --ignore-scripts
+# 装完再手动跑同一个 install.js，行为与旧 npm 自动跑 postinstall 一致。
 RUN apt-get update && \
     apt-get install -y --no-install-recommends unzip && \
     HOME=/tmp/dws-npm-home npm_config_cache=/tmp/dws-npm-cache \
-      npm install -g dingtalk-workspace-cli@1.0.26 && \
+      npm install -g --ignore-scripts dingtalk-workspace-cli@1.0.26 && \
+    HOME=/tmp/dws-npm-home npm_config_cache=/tmp/dws-npm-cache \
+      node "$(npm root -g)/dingtalk-workspace-cli/install.js" && \
     rm -rf /tmp/dws-npm-home /tmp/dws-npm-cache && \
     apt-get purge -y unzip && apt-get autoremove -y && rm -rf /var/lib/apt/lists/* && \
     mkdir -p /opt/dws-config && chown hermes:hermes /opt/dws-config && \

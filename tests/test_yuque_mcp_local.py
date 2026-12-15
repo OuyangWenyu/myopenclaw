@@ -152,7 +152,7 @@ class TestEnvExampleShape:
     def test_points_at_team_service(self):
         """默认外部接入：指向团队服务器的 Streamable HTTP 端点（#102）。"""
         example = self._example()
-        assert "YUQUE_MCP_URL=https://jupyterhub.waterism.com:18001/mcp" in example
+        assert "YUQUE_MCP_URL=https://<MCP_DOMAIN>:18001/mcp" in example
         assert "18001/sse" not in example
         assert not re.search(r"\b10\.\d+\.\d+\.\d+\b", example), "模板不得残留校内 10.x 地址"
 
@@ -165,7 +165,7 @@ class TestEnvExampleShape:
 
     def test_tianyi_example_points_at_team_service(self):
         example = (REPO_ROOT / ".env.tianyi-bot.example").read_text()
-        assert "TIANYI_BOT_YUQUE_MCP_URL=https://jupyterhub.waterism.com:18001/mcp" in example
+        assert "TIANYI_BOT_YUQUE_MCP_URL=https://<MCP_DOMAIN>:18001/mcp" in example
         # 公开模板不得残留任何真实内网地址。2026-10-13 前 server-monitoring 行曾用
         # 真实 IP 并把这句放宽到「只查 YUQUE 行」；改为 <MCP_HOST> 占位符后恢复全量
         # 断言（真实地址以 docs/server-monitoring-mcp.md 为准）。
