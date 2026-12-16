@@ -30,13 +30,15 @@ dailyinfo compose（~/code/dailyinfo，docker compose up -d）
 | 04:00 | papers |
 | 04:30 | ai_news |
 | 04:45 | funding |
+| 05:00 | conference |
 | 05:30 | push_early（ai_news / code / resource） |
 | 06:00 | push_papers |
 | 07:00 | push_arxiv |
 
-`funding` 与 `conference` 不走 Discord；pipeline 6（conference）与
-`conference-stats` 尚未接入 dailyinfo 的 crontab（dailyinfo follow-up #101），
-需要手动运行或由外部 cron 触发。
+`funding` 与 `conference` 不走 Discord；pipeline 6（conference）已在 dailyinfo
+的容器 scheduler 中每天 05:00 运行（`run-job conference`，包含 OpenReview 会议投稿
+与已启用的会议统计阶段），统计生成的 canonical `conference` 由 07:40 Web 发布任务发布；
+旧的会议评审速览 `dailyinfo push -c conference` 仍未自动调度。
 
 - 数据根：`~/.myagentdata/dailyinfo`（`users/owen/` 是历史 FreshRSS 库，切换后原样沿用）
 - 调度实现、补跑、健康检查、单写者锁：见 dailyinfo 的 `docs/production.md`
@@ -80,7 +82,7 @@ DAILYINFO_MCP_KEY=<dailyinfo keys.json 里的个人 key>
 dailyinfo 的 canonical 分类共 7 类：`papers`、`ai_news`、`code`、`resource`、`arxiv`、`funding`、`conference`。
 
 - **通道分工**：Discord 只有前 5 类有推送出口；`funding` 与 `conference` 没有 Discord 出口，只生成 canonical 简报（由 dailyinfo-web 发布）并由道元 digest 消费。
-- **conference 快照日语义**：`conference` 只在会议统计快照日生成 `conference-{snapshot_date}` canonical 简报；非快照日没有该分类。pipeline 6 / `conference-stats` 尚未排入 dailyinfo crontab（follow-up #101），需要手动运行或外部 cron。
+- **conference 快照日语义**：`conference` 只在会议统计快照日生成 `conference-{snapshot_date}` canonical 简报；非快照日没有该分类。pipeline 6 已排入 dailyinfo 容器 scheduler 的 05:00（`run-job conference`），包含 OpenReview 投稿/评审与已启用的统计阶段；需要补跑或强制重建时可用 `dailyinfo conference-stats`。
 - **MCP 工具**：基础 `dailyinfo_list_briefings` / `dailyinfo_get_briefing` 可直接读取 conference canonical 简报；`generated` 模式下且只读镜像 `~/.myagentdata/dailyinfo/conference/stats/conference_stats.sqlite3` 存在时，dailyinfo-mcp 还会注册 6 个会议统计专用工具（`dailyinfo_conference_overview` / `dailyinfo_list_conference_institutions` / `dailyinfo_get_conference_institution` / `dailyinfo_list_conference_fields` / `dailyinfo_get_conference_field` / `dailyinfo_search_conference_papers`）。镜像缺失时这 6 个工具不注册；本仓不需要额外配置。
 
 ## 道元私聊全量镜像
@@ -229,7 +231,7 @@ curl -s -o /dev/null -w '%{http_code}\n' http://127.0.0.1:8768/mcp
 | MCP 401 | key 不对/未传；核对 `.env` 的 `DAILYINFO_MCP_KEY` 与 dailyinfo `keys.json` |
 | MCP 超时 | `dailyinfo-mcp` 没起，或 `DAILYINFO_MCP_ALLOWED_HOSTS` 没包含 `host.docker.internal:8768` |
 | FreshRSS 库异常 | 先停 dailyinfo 栈；本仓备份在 `~/.myagentdata/dailyinfo`，另有切换前安全副本 |
-| conference 当天暂无简报 | 非快照日属正常；快照日确认已跑 `dailyinfo run -p 6`（或 `conference-stats`），且 `conference/stats/conference_stats.sqlite3` 存在 |
+| conference 当天暂无简报 | 非快照日属正常；快照日确认 scheduler 的 `conference` job 已成功（`run-job conference`），且 `conference/stats/conference_stats.sqlite3` 存在 |
 
 ## 不在本仓维护
 

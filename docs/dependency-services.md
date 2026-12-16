@@ -39,12 +39,12 @@ aisecretary:
 ```text
 dailyinfo compose（~/code/dailyinfo/compose.yml）
 ├─ freshrss        RSS 采集，127.0.0.1:8081
-├─ scheduler       supercronic：6 个 run + 3 个 Discord push
+├─ scheduler       supercronic：7 个 run + 3 个 Discord push
 ├─ collector       手工排障（profiles: [jobs]）
 └─ dailyinfo-mcp   只读 MCP，127.0.0.1:8768
 ```
 
-dailyinfo 的 canonical 分类共 7 类（`papers` / `ai_news` / `code` / `resource` / `arxiv` / `funding` / `conference`）；`funding` 与 `conference` 不推 Discord，只走 dailyinfo-web 与道元。conference 统计流水线尚未排入 dailyinfo crontab；`dailyinfo-mcp` 额外只读挂载 `conference/stats` 镜像，镜像存在时才注册 6 个会议统计工具。
+dailyinfo 的 canonical 分类共 7 类（`papers` / `ai_news` / `code` / `resource` / `arxiv` / `funding` / `conference`）；`funding` 与 `conference` 不推 Discord，只走 dailyinfo-web 与道元。conference 统计流水线已排入 dailyinfo 容器 scheduler 的 05:00（含 OpenReview 会议投稿与统计阶段）；`dailyinfo-mcp` 额外只读挂载 `conference/stats` 镜像，镜像存在时才注册 6 个会议统计工具。
 
 myopenclaw 侧只做四件事：
 

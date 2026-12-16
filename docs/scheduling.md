@@ -1,6 +1,6 @@
 # 调度系统
 
-myopenclaw 的定时任务分布在两层：**宿主机 launchd**（健康采集/心跳）和 **Docker 容器内调度器**（备份、Agent 工作流、语雀/研发数据）。本页是 myopenclaw 管理的定时任务的 single source of truth（个人 cron 不在此列）。**dailyinfo 的每日任务（6 个 run + 3 个 Discord push）已迁到 dailyinfo 自己的 compose 栈**，见 [dailyinfo 调度](dailyinfo.md)；其中 `funding` / `conference` 不推 Discord，`conference` 统计流水线尚未排入 dailyinfo crontab。
+myopenclaw 的定时任务分布在两层：**宿主机 launchd**（健康采集/心跳）和 **Docker 容器内调度器**（备份、Agent 工作流、语雀/研发数据）。本页是 myopenclaw 管理的定时任务的 single source of truth（个人 cron 不在此列）。**dailyinfo 的每日任务（7 个 run + 3 个 Discord push）已迁到 dailyinfo 自己的 compose 栈**，见 [dailyinfo 调度](dailyinfo.md)；其中 `funding` / `conference` 不推 Discord，`conference` 统计流水线已排入 dailyinfo 容器 scheduler 的 05:00。
 
 ## 总览
 
