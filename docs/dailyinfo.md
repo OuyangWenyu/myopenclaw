@@ -1,6 +1,6 @@
 # dailyinfo（独立栈 + MCP 消费）
 
-> 最后更新：2026-12-15（dailyinfo 7 类 canonical 分类，含 `conference` 会议统计快照与 6 个专用 MCP 工具）
+> 最后更新：2026-12-18（dailyinfo 新增 ICLR/ICML 2026 会议统计；`conference` 共 3 个统计 source）
 >
 > 托管模式的取舍见 [依赖服务容器化](dependency-services.md)。
 
@@ -84,6 +84,7 @@ dailyinfo 的 canonical 分类共 7 类：`papers`、`ai_news`、`code`、`resou
 - **通道分工**：Discord 只有前 5 类有推送出口；`funding` 与 `conference` 没有 Discord 出口，只生成 canonical 简报（由 dailyinfo-web 发布）并由道元 digest 消费。
 - **conference 快照日语义**：`conference` 只在会议统计快照日生成 `conference-{snapshot_date}` canonical 简报；非快照日没有该分类。pipeline 6 已排入 dailyinfo 容器 scheduler 的 05:00（`run-job conference`），包含 OpenReview 投稿/评审与已启用的统计阶段；需要补跑或强制重建时可用 `dailyinfo conference-stats`。
 - **MCP 工具**：基础 `dailyinfo_list_briefings` / `dailyinfo_get_briefing` 可直接读取 conference canonical 简报；`generated` 模式下且只读镜像 `~/.myagentdata/dailyinfo/conference/stats/conference_stats.sqlite3` 存在时，dailyinfo-mcp 还会注册 6 个会议统计专用工具（`dailyinfo_conference_overview` / `dailyinfo_list_conference_institutions` / `dailyinfo_get_conference_institution` / `dailyinfo_list_conference_fields` / `dailyinfo_get_conference_field` / `dailyinfo_search_conference_papers`）。镜像缺失时这 6 个工具不注册；本仓不需要额外配置。
+- **会议统计 source**：当前有 3 个：`openreview_neurips_2026`、`iclr_2026_stats`、`icml_2026_stats`。ICLR 2026 与 ICML 2026 来自官方虚拟会场 program feed，是 `stats_only` 统计源：不接入 OpenReview 评审监控，也没有 Discord 出口；pipeline 6 / `conference-stats` 会自动处理，并汇总进同一份 canonical `conference` 简报。调用 `dailyinfo_conference_overview` 等统计工具时，**省略 `source` 只返回全体会议中最新的一份快照，不做跨会议聚合**；查询具体会议请显式传 `source`（可同时传 `snapshot_date`）。
 
 ## 道元私聊全量镜像
 

@@ -201,3 +201,7 @@ class TestBoundaryWiring:
         assert "dailyinfo-digest" in DOC
         assert "DAOYUAN_FEISHU_DM_CHAT_ID" in DOC
         assert "dailyinfo_digest.py" in DOC
+
+    def test_doc_lists_the_current_conference_statistics_sources(self):
+        for source in ("openreview_neurips_2026", "iclr_2026_stats", "icml_2026_stats"):
+            assert source in DOC
