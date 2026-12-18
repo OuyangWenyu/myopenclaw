@@ -291,7 +291,8 @@ class TestRender:
     def test_all_missing_still_renders(self):
         sections = [digest.Section(category, "missing") for category in digest.CATEGORY_ORDER]
         text = digest.render_digest("2026-11-08", sections)
-        assert text.count("📭") == len(digest.CATEGORY_ORDER)
+        assert text.count("📭") == len(digest.CATEGORY_ORDER) - 1
+        assert "**conference**" not in text
 
 
 class TestFeishuSanitize:
@@ -386,9 +387,21 @@ class TestMain:
         assert "connection refused" in capsys.readouterr().err
 
 
-def test_conference_is_last_and_non_snapshot_days_show_missing_notice():
+def test_conference_is_last_and_missing_conference_is_omitted():
     assert digest.CATEGORY_ORDER[-1] == "conference"
     text = digest.render_digest(
         "2026-12-15", [digest.Section("conference", "missing")]
     )
-    assert "📭 **conference**：今日暂无简报" in text
+    assert "**conference**" not in text
+    assert "📭" not in text
+
+    placeholder = digest.render_digest(
+        "2026-12-15",
+        [digest.Section("conference", "placeholder", "📭 过去 24 小时无新内容")],
+    )
+    assert "**conference**" not in placeholder
+
+    changed = digest.render_digest(
+        "2026-12-16", [digest.Section("conference", "body", "## NeurIPS 2026")]
+    )
+    assert "## NeurIPS 2026" in changed

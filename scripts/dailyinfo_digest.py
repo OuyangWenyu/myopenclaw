@@ -36,7 +36,7 @@ CST = timezone(timedelta(hours=8))
 
 # 前五类与 dailyinfo Discord 推送节奏一致：早报 → papers → arxiv。
 # funding（申报与截止）没有 Discord 出口，只有 canonical 简报，放最后。
-# conference 统计只在快照日出 canonical 简报，非快照日显示“今日暂无简报”。
+# conference 只在会议统计有变化时发布 canonical 简报；没有新简报就不在推送里占位。
 CATEGORY_ORDER = (
     "ai_news",
     "code",
@@ -282,9 +282,19 @@ def sanitize_body_for_feishu(body: str) -> str:
 
 
 def render_digest(day: str, sections: Iterable[Section]) -> str:
-    """纯渲染：分类顺序固定，正文做飞书友好清洗后输出，缺失/占位/失败给出短提示。"""
+    """纯渲染：分类顺序固定，正文做飞书友好清洗后输出，缺失/占位/失败给出短提示。
+
+    conference 只在有新发布时出现；missing/placeholder 不渲染。
+    """
     blocks: list[str] = [f"📮 **dailyinfo 每日简报 · {day}**"]
     for section in sections:
+        if section.category == "conference" and section.kind in {
+            "missing",
+            "placeholder",
+        }:
+            # 会议只在数据变化时推一次；其余会议按需走 MCP 查询，不在每日
+            # 摘要里反复出现“暂无简报”之类的占位。
+            continue
         if section.kind == "body":
             body = sanitize_body_for_feishu(section.body).strip("\n")
             if body:

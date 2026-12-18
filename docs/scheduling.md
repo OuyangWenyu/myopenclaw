@@ -13,7 +13,7 @@ myopenclaw 的定时任务分布在两层：**宿主机 launchd**（健康采集
 | 07:00 | Docker | yuque-mcp 调度器 | **语雀变更报告**生成（yuque-daily-digest 的数据源） | 容器内置（`YUQUE_CHANGE_REPORT_TIME`） |
 | 07:20 | Docker | Hermes cron（**道元 profile**） | **论文清单对账**（已入库 Zotero 的条目自动撤销；`PAPER_QUEUE_MCP_URL` 非空门控，`--no-agent` 不经过 LLM；无命中静默） | `start.sh` 幂等注册（`paper-queue-sync`） |
 | 07:30 | Docker | Hermes cron | **工作日晨间简报**（事务 + 邮件，周一至周六） | `start.sh` 自动注册 |
-| 07:30 | Docker | Hermes cron（**道元 profile**） | **dailyinfo 全量简报镜像**（7 类正文 → 道元飞书私聊；`DAOYUAN_FEISHU_DM_CHAT_ID` 门控，`--no-agent` 不经过 LLM） | `start.sh` 幂等注册（`dailyinfo-digest`） |
+| 07:30 | Docker | Hermes cron（**道元 profile**） | **dailyinfo 简报镜像**（当日有内容的分类 → 道元飞书私聊；`conference` 只在时间线最新会议有变化时出现，不占位；`DAOYUAN_FEISHU_DM_CHAT_ID` 门控，`--no-agent` 不经过 LLM） | `start.sh` 幂等注册（`dailyinfo-digest`） |
 | 07:45 | Docker | repo-scanner-mcp 调度器 | **git-contribution-stats 每日全量采集**（容器内 daily sync，唯一写者） | 容器内置（服务强制 `REPO_SCANNER_WATCH_OWNS_ISSUES=1`） |
 | 07:45 | 宿主机 | launchd | **AgentOps 健康信号采集** | `install-all-schedulers.sh` |
 | 07:45 | 宿主机 | launchd | **dailyinfo 三路推送自检**（Discord 仅 5 个有出口的分类；网页 / 道元覆盖全部 canonical 分类；`--fix` 一次幂等补救，日志 `logs/dailyinfo-push-check.log`） | `install-dailyinfo-push-check.sh`（含在 `install-all-schedulers.sh`） |
@@ -29,7 +29,7 @@ myopenclaw 的定时任务分布在两层：**宿主机 launchd**（健康采集
 ```
 07:20 ──────── paper-queue-sync ← paper-queue MCP + Zotero MCP（已入库条目自动撤销）
 07:30           工作日晨间简报（周一至周六）— 事务 + 邮件汇总
-07:30 ──────── dailyinfo-digest ← dailyinfo MCP（7 类全量正文 → 道元飞书私聊）
+07:30 ──────── dailyinfo-digest ← dailyinfo MCP（当日有内容的分类；conference 仅变化日 → 道元飞书私聊）
 07:45 ──────── repo-scanner-mcp daily sync（容器内）+ AgentOps 采集（宿主）← 并行
 07:45 ──────── dailyinfo 推送自检 ← Discord(≤07:00，5 类) / 网页(07:40) / 道元(07:30) 都已到期
 07:50 ──────── Daily Command Center ← 读 inbox.md + TDAI 记忆

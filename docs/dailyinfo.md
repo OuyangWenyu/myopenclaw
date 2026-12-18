@@ -1,6 +1,6 @@
 # dailyinfo（独立栈 + MCP 消费）
 
-> 最后更新：2026-12-18（dailyinfo 新增 ICLR/ICML 2026 会议统计；`conference` 共 3 个统计 source）
+> 最后更新：2026-12-18（dailyinfo 新增 ICLR/ICML 2026 会议统计；`conference` 按会议时间线只推最新一届、变化才推）
 >
 > 托管模式的取舍见 [依赖服务容器化](dependency-services.md)。
 
@@ -82,19 +82,19 @@ DAILYINFO_MCP_KEY=<dailyinfo keys.json 里的个人 key>
 dailyinfo 的 canonical 分类共 7 类：`papers`、`ai_news`、`code`、`resource`、`arxiv`、`funding`、`conference`。
 
 - **通道分工**：Discord 只有前 5 类有推送出口；`funding` 与 `conference` 没有 Discord 出口，只生成 canonical 简报（由 dailyinfo-web 发布）并由道元 digest 消费。
-- **conference 快照日语义**：`conference` 只在会议统计快照日生成 `conference-{snapshot_date}` canonical 简报；非快照日没有该分类。pipeline 6 已排入 dailyinfo 容器 scheduler 的 05:00（`run-job conference`），包含 OpenReview 投稿/评审与已启用的统计阶段；需要补跑或强制重建时可用 `dailyinfo conference-stats`。
+- **conference 发布语义**：canonical `conference-{publication_date}` 只收录**按会议举办日期（`event_start`/`event_end`）选出的最新一届**，不是当日所有 source 的聚合；正常情况 briefing 日期就是选中快照的 `snapshot_date`，时间线回切到已发布会议时会重发最新既有 briefing 日期；同一会议内容指纹不变时不再生成新 briefing，`--force` 重建同内容也不会重复推。没有新发布时当天没有 `conference` canonical，道元 digest 直接不显示这一段。pipeline 6 已排入 dailyinfo 容器 scheduler 的 05:00（`run-job conference`），包含 OpenReview 投稿/评审与已启用的统计阶段；需要补跑或强制重建时可用 `dailyinfo conference-stats`。
 - **MCP 工具**：基础 `dailyinfo_list_briefings` / `dailyinfo_get_briefing` 可直接读取 conference canonical 简报；`generated` 模式下且只读镜像 `~/.myagentdata/dailyinfo/conference/stats/conference_stats.sqlite3` 存在时，dailyinfo-mcp 还会注册 6 个会议统计专用工具（`dailyinfo_conference_overview` / `dailyinfo_list_conference_institutions` / `dailyinfo_get_conference_institution` / `dailyinfo_list_conference_fields` / `dailyinfo_get_conference_field` / `dailyinfo_search_conference_papers`）。镜像缺失时这 6 个工具不注册；本仓不需要额外配置。
-- **会议统计 source**：当前有 3 个：`openreview_neurips_2026`、`iclr_2026_stats`、`icml_2026_stats`。ICLR 2026 与 ICML 2026 来自官方虚拟会场 program feed，是 `stats_only` 统计源：不接入 OpenReview 评审监控，也没有 Discord 出口；pipeline 6 / `conference-stats` 会自动处理，并汇总进同一份 canonical `conference` 简报。调用 `dailyinfo_conference_overview` 等统计工具时，**省略 `source` 只返回全体会议中最新的一份快照，不做跨会议聚合**；查询具体会议请显式传 `source`（可同时传 `snapshot_date`）。
+- **会议统计 source**：当前有 3 个：`openreview_neurips_2026`（2026-12-06 ~ 12-12）、`iclr_2026_stats`（2026-04-23 ~ 04-27）、`icml_2026_stats`（2026-07-06 ~ 07-11）。ICLR 2026 与 ICML 2026 来自官方虚拟会场 program feed，是 `stats_only` 统计源：不接入 OpenReview 评审监控，也没有 Discord 出口；pipeline 6 / `conference-stats` 会自动处理。所有 source 快照都保留在 archive/只读镜像中，但 canonical `conference` 与推送只取时间线上最新的 **NeurIPS 2026**。调用 `dailyinfo_conference_overview` 等统计工具时，**省略 `source` 按会议举办日期取最新一届（同会议取最新快照）；`snapshot_date` 只是该届的快照日期筛选，不是选会议的排序依据**；查询其他会议请显式传 `source`（可同时传 `snapshot_date`）。
 
 ## 道元私聊全量镜像
 
-除了让 agent 按需查询，道元还会每天 **07:30（北京）** 把当天全部 7 类简报的正文**原样**推到「道元 bot 与用户的飞书私聊」（`funding` 与 `conference` 没有 Discord 出口，只走 dailyinfo-web 与道元；前者 2026-12 随 dailyinfo #103 加入镜像，后者是会议统计快照）。这是一条 **Hermes no-agent cron**（`dailyinfo-digest`），脚本 stdout 由 Hermes 直接投递，**不经过 LLM**：
+除了让 agent 按需查询，道元还会每天 **07:30（北京）** 把当天有 canonical 简报的分类正文**原样**推到「道元 bot 与用户的飞书私聊」（`funding` 与 `conference` 没有 Discord 出口，只走 dailyinfo-web 与道元；`conference` 只在会议统计有变化时才出现，其余时间不占位，需要其他会议时走 MCP）。这是一条 **Hermes no-agent cron**（`dailyinfo-digest`），脚本 stdout 由 Hermes 直接投递，**不经过 LLM**：
 
 ```text
 Hermes cron（30 23 * * * UTC）
   → ~/.hermes/profiles/daoyuan/scripts/dailyinfo_digest.py
   → dailyinfo MCP: list_briefings + get_briefing（跟随 next_cursor 取全文）
-  → stdout（7 类正文）
+  → stdout（当日有内容的分类；conference 仅新发布日出现）
   → Hermes 飞书适配器按 8000 字符自动分片
   → 道元私聊
 ```
@@ -232,7 +232,7 @@ curl -s -o /dev/null -w '%{http_code}\n' http://127.0.0.1:8768/mcp
 | MCP 401 | key 不对/未传；核对 `.env` 的 `DAILYINFO_MCP_KEY` 与 dailyinfo `keys.json` |
 | MCP 超时 | `dailyinfo-mcp` 没起，或 `DAILYINFO_MCP_ALLOWED_HOSTS` 没包含 `host.docker.internal:8768` |
 | FreshRSS 库异常 | 先停 dailyinfo 栈；本仓备份在 `~/.myagentdata/dailyinfo`，另有切换前安全副本 |
-| conference 当天暂无简报 | 非快照日属正常；快照日确认 scheduler 的 `conference` job 已成功（`run-job conference`），且 `conference/stats/conference_stats.sqlite3` 存在 |
+| conference 当天没有推送 | 时间线最新会议没有变化时属正常（dailyinfo 不生成新 briefing）；需要看其他会议或历史快照，直接按 `source` 查 MCP 统计工具 |
 
 ## 不在本仓维护
 

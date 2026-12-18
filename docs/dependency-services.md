@@ -44,7 +44,7 @@ dailyinfo compose（~/code/dailyinfo/compose.yml）
 └─ dailyinfo-mcp   只读 MCP，127.0.0.1:8768
 ```
 
-dailyinfo 的 canonical 分类共 7 类（`papers` / `ai_news` / `code` / `resource` / `arxiv` / `funding` / `conference`）；`funding` 与 `conference` 不推 Discord，只走 dailyinfo-web 与道元。conference 统计流水线已排入 dailyinfo 容器 scheduler 的 05:00（含 OpenReview 会议投稿与统计阶段）；会议统计当前有 `openreview_neurips_2026`、`iclr_2026_stats`、`icml_2026_stats` 三个 source（后两个是 stats-only，不接入评审监控）；`dailyinfo-mcp` 额外只读挂载 `conference/stats` 镜像，镜像存在时才注册 6 个会议统计工具。
+dailyinfo 的 canonical 分类共 7 类（`papers` / `ai_news` / `code` / `resource` / `arxiv` / `funding` / `conference`）；`funding` 与 `conference` 不推 Discord，只走 dailyinfo-web 与道元。conference 统计流水线已排入 dailyinfo 容器 scheduler 的 05:00（含 OpenReview 会议投稿与统计阶段）；会议统计当前有 `openreview_neurips_2026`、`iclr_2026_stats`、`icml_2026_stats` 三个 source（后两个是 stats-only，不接入评审监控）；canonical 只收录按会议举办日期选出的最新一届，内容未变化时不重复发布，其他会议按 `source` 查 MCP。`dailyinfo-mcp` 额外只读挂载 `conference/stats` 镜像，镜像存在时才注册 6 个会议统计工具。
 
 myopenclaw 侧只做四件事：
 
