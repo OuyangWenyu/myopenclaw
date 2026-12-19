@@ -22,7 +22,11 @@ feishu:
   events:
     - im.message.receive_v1
   user_scopes: []
-  callbacks: []
+  callbacks:
+    # Hermes sends interactive cards (exec approval, clarify, choice picker) whose
+    # buttons only work when the app subscribes this callback. The QR-created app
+    # uses the WebSocket long connection already configured above.
+    - card.action.trigger
 
 container:
   image: myopenclaw/hermes:latest
