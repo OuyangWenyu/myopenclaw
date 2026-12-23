@@ -306,7 +306,7 @@ def reload_profile(container: str, assistant_id: str) -> dict:
 
     Runs as root: the control socket and the multiplexer are rooted.
     """
-    raw = docker("exec", container, "python3", "-c", RELOAD_SCRIPT, assistant_id, timeout=45)
+    raw = docker("exec", container, "python3", "-c", RELOAD_SCRIPT, assistant_id, timeout=75)
     try:
         answer = json.loads(raw.strip().splitlines()[-1])
     except (ValueError, IndexError):

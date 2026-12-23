@@ -214,6 +214,18 @@ COPY patch-image-limit.py /tmp/
 RUN /opt/hermes/.venv/bin/python3 /tmp/patch-image-limit.py && \
     rm -f /tmp/patch-image-limit.py
 
+# ── Profile lifecycle wait patch (myopenclaw #120) ──────────────────────────
+# _profile_lifecycle_verb waits only 5s before returning `pending` while the
+# profile serve (including MCP discovery, ~5.2s for one 5-server assistant)
+# keeps running.  set_assistant_model.py then treated that as a failed reload
+# and rolled the model switch back.  Raise the gateway wait to 30s and its two
+# control-socket client waits to 35s.  The docker-exec budget in
+# set_assistant_model.reload_profile is raised to 75s separately.
+# Guard: tests/test_hermes_profile_lifecycle_timeout_patch.py
+COPY patch-profile-lifecycle-timeout.py /tmp/
+RUN /opt/hermes/.venv/bin/python3 /tmp/patch-profile-lifecycle-timeout.py && \
+    rm -f /tmp/patch-profile-lifecycle-timeout.py
+
 # Auto-TTS writes its temp audio to /tmp/hermes_voice (gateway/platforms/base.py).
 # The upstream image pins HERMES_WRITE_SAFE_ROOT=/opt/data, so the TTS tool
 # rejects that path as "protected credential or system path" and the gateway
