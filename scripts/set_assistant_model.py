@@ -298,6 +298,12 @@ def reload_profile(container: str, assistant_id: str) -> dict:
     one profile, which makes the multiplexer reload its ``config.yaml`` from disk.
     The rest of the pool keeps running untouched.
 
+    A ``{"pending": true}`` answer for ``serve-profile`` is accepted: Hermes's
+    control wait expires after 5 seconds while the serve keeps running (MCP tool
+    discovery alone can take longer). The following :func:`wait_ready` confirms
+    the eventual served + connected state; an explicit error or an incomplete
+    ``unserve`` answer is still refused here.
+
     Runs as root: the control socket and the multiplexer are rooted.
     """
     raw = docker("exec", container, "python3", "-c", RELOAD_SCRIPT, assistant_id, timeout=45)
@@ -307,7 +313,8 @@ def reload_profile(container: str, assistant_id: str) -> dict:
         raise SwapError("gateway_reload_malformed") from None
     if (answer.get("unserve") or {}).get("unserved") != assistant_id:
         raise SwapError("gateway_reload_unserved_not_confirmed")
-    if (answer.get("serve") or {}).get("served") != assistant_id:
+    serve = answer.get("serve") or {}
+    if serve.get("served") != assistant_id and serve.get("pending") is not True:
         raise SwapError("gateway_reload_serve_not_confirmed")
     return answer
 

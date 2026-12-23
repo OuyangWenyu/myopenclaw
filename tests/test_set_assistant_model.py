@@ -7,6 +7,7 @@
 from __future__ import annotations
 
 import importlib.util
+import json
 import sys
 from pathlib import Path
 
@@ -267,6 +268,35 @@ class TestSwitchOrchestration:
         assert rolled_back[3] is False
         assert state["rescans"] == 2
 
+    def test_pending_serve_continues_to_wait_ready_without_rollback(self, monkeypatch, tmp_path, mod):
+        (tmp_path / "profiles" / "a1b2c3d4").mkdir(parents=True)
+        original_reload_profile = mod.reload_profile
+        state = self._wire(monkeypatch, mod, tmp_path)
+        # Exercise the real reload_profile answer check instead of _wire's stub.
+        monkeypatch.setattr(mod, "reload_profile", original_reload_profile)
+        pending = {
+            "unserve": {"unserved": "a1b2c3d4"},
+            "serve": {"pending": True, "served_profiles": ["a1b2c3d4"]},
+        }
+        calls = []
+        monkeypatch.setattr(
+            mod, "docker",
+            lambda *args, **kwargs: calls.append(args[2:]) or json.dumps(pending),
+        )
+        record = mod.switch(
+            tmp_path, "a1b2c3d4",
+            hermes_provider=ALIYUN["hermes_provider"],
+            model_id=ALIYUN["model_id"],
+            base_url=ALIYUN["base_url"],
+            key=None,
+            verify=True,
+        )
+        # The pending answer is accepted: one write, then wait_ready + verify (no rollback reload).
+        assert record["assistant_id"] == "a1b2c3d4"
+        assert len(calls) == 1
+        assert len(state["writes"]) == 1
+        assert state["verified"] == 1
+
     def test_not_served_rolls_back(self, monkeypatch, tmp_path, mod):
         (tmp_path / "profiles" / "a1b2c3d4").mkdir(parents=True)
         state = self._wire(
@@ -283,3 +313,34 @@ class TestSwitchOrchestration:
             )
         assert state["writes"][-1][0] == OLD_CONFIG
         assert state["verified"] == 0
+
+
+class TestReloadProfilePending:
+    """Hermes returns pending when serve outlives its 5s control wait."""
+
+    def _reload(self, monkeypatch, mod, answer):
+        monkeypatch.setattr(mod, "docker", lambda *args, **kwargs: json.dumps(answer))
+        return mod.reload_profile("hermes-pool-test", "a1b2c3d4")
+
+    def test_pending_serve_is_accepted_as_in_progress(self, monkeypatch, mod):
+        answer = {
+            "unserve": {"unserved": "a1b2c3d4"},
+            "serve": {"pending": True, "served_profiles": ["a1b2c3d4"]},
+        }
+        assert self._reload(monkeypatch, mod, answer) == answer
+
+    def test_serve_error_still_refused(self, monkeypatch, mod):
+        answer = {
+            "unserve": {"unserved": "a1b2c3d4"},
+            "serve": {"error": "profile was removed or parked during startup"},
+        }
+        with pytest.raises(mod.SwapError, match="gateway_reload_serve_not_confirmed"):
+            self._reload(monkeypatch, mod, answer)
+
+    def test_incomplete_unserve_still_refused(self, monkeypatch, mod):
+        answer = {
+            "unserve": {"pending": True},
+            "serve": {"pending": True},
+        }
+        with pytest.raises(mod.SwapError, match="gateway_reload_unserved_not_confirmed"):
+            self._reload(monkeypatch, mod, answer)
