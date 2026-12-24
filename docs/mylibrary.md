@@ -11,7 +11,7 @@
 | `publish` | 增加新建主题、链接和附件归档 | 独立发布授权，停用旧写入口 |
 | `video` | 增加视频任务和快读卡 | 独立任务盘，视频还需要模型授权 |
 
-只给 `hermes-daoyuan` 增加 `mylibrary-read_access` 内网。客户端只访问 `https://mylibrary:8766`，宿主不开放端口。共享的 `~/.hermes` 中只添加道元的技能链接。客户端目录只读挂载，启动时复制到道元私有的 2 MiB 内存盘，凭据只允许运行用户读取。其他 Agent 不增加挂载或网络。道元无法通过此接入直接访问发布凭据、Worker 网络或 Docker socket。
+只给 `hermes-daoyuan` 增加 `mylibrary-read-<实例标识>_access` 内网。客户端只访问 `https://mylibrary:8766`，宿主不开放端口。共享的 `~/.hermes` 中只添加道元的技能链接。客户端目录只读挂载，启动时复制到道元私有的 2 MiB 内存盘，凭据只允许运行用户读取。其他 Agent 不增加挂载或网络。道元无法通过此接入直接访问发布凭据、Worker 网络或 Docker socket。
 
 ## 先用样例验证
 
@@ -46,7 +46,7 @@ MYLIBRARY_TEST_DIR="$HOME/code/mylibrary-p4" uv run pytest -q tests/test_mylibra
 }
 ```
 
-在 MyOpenClaw 的 `.env` 中设置以下三项。填写绝对路径，避免 shell 变量或命令。主人必须只有一个，并与道元 profile 现有允许名单一致。
+在 MyOpenClaw 的 `.env` 中设置以下三项。填写绝对路径，避免 shell 变量或命令。主人必须只有一个。若 `~/.hermes/.env` 或道元 profile 的 `.env` 中设置了同名身份变量，`FEISHU_ALLOWED_USERS` 应当是这位主人，`HYDROLITAGENT_CAPTURE_OWNER` 应当是对应的 `feishu:<open_id>`。遇到冲突会拒绝接入，请先核对身份配置，不要自动改写其他 profile。
 
 ```dotenv
 MYLIBRARY_DIR=/Users/USERNAME/code/mylibrary-p4
@@ -73,7 +73,17 @@ python3 scripts/mylibrary.py status
 
 同机 Worker 仍消耗 Mac 资源。宿主预留至少 12 GiB 可用空间。Worker 上限为 2 个 CPU 核、4 GiB 内存，APFS 任务盘最大 8 GiB。镜像和日志另占空间。详见[任务盘和恢复说明](https://github.com/iHeadWater/mylibrary/blob/a2b480675f353cd77d06cdf6765e3d8fe012ffbc/scripts/daoyuan_mini.md)。
 
+## 备份与恢复
+
+主栈的常规定时备份不覆盖下列宿主私有目录。这些目录含有令牌、私聊授权信息、任务与媒体，不能直接同步到常规云盘备份。请将它们纳入宿主的加密备份策略，保留原始权限。
+
+1. 先确认没有进行中的任务和发布，运行 `./scripts/stop.sh`，核对已成功停机。停止失败时先处理阻塞任务。不要直接复制运行中的 SQLite 文件。
+2. 已启用视频时，确认任务卷无使用者，在宿主卸载 `~/.local/share/mylibrary-mini/disk`。通过受保护的存储快照把 `~/.local/share/mylibrary-read`、`~/.local/share/myopenclaw-mylibrary` 和（如有）`~/.local/share/mylibrary-mini` 一起备份。后者包含原始任务盘映像、卷标识和 Worker 配置。保留对应的源码版本及宿主配置。归档原片和 Obsidian 库需单独备份。
+3. 恢复时先停机，保留现状副本。在同一用户下将一致的快照还原到原路径。核对所有者、权限、库标识和镜像。用同一版脚本启动，先核对只读查询和已有回执。若发现同名容器被替换或云端内容已改变，先人工核对差异，不要重放写入或覆盖云端数据。
+
 ## 登录恢复和回滚
+
+首次启动生成独立实例标识，先写入宿主的 `managed.json` 再创建容器。配套启动器使用固定项目名，因此只在它的子进程内通过 `scripts/lib/mylibrary-compose/docker` 给两个项目及互联网络追加实例标识。主栈、用户终端和手动运行的 Docker 命令不受影响。不要在同一份数据上再启动独立的 MyLibrary 服务。
 
 - 首次启动成功后，可用 `./scripts/launchd/install-mylibrary.sh --print` 检查 LaunchAgent，去掉参数安装。Mac 登录后需启动 Docker Desktop。恢复脚本限时等待 Docker、调用原启动器检查任务盘，再接入道元。不会自动接管从未启动或已显式停止的服务。移除用 `./scripts/launchd/install-mylibrary.sh --remove`。
 - 配置和技能发生变化时，Compose 通过内容摘要识别需要更新的道元容器。请保留固定版本源码和路径。避免在有任务或未完成发布时切换模式、升级或停止。出现 `PENDING_PUBLICATION`、`WRITER_BUSY` 或 `WORKER_BUSY` 时，先核对并用原服务恢复任务，保留任务盘和发布日志。同模式恢复只会尝试启动原来停止的容器，不替用户重新提交。若收到 UNMANAGED_SERVICE 或 RECOVERY_REQUIRED，请核对同名项目及原容器 ID，不要删除托管记录或直接启动第二套发布服务。

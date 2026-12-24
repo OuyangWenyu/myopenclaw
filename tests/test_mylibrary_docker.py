@@ -2,7 +2,6 @@
 
 import json
 import os
-import secrets
 import subprocess
 import sys
 from pathlib import Path
@@ -36,6 +35,7 @@ def test_daoyuan_overlay_and_separate_confirmation(tmp_path, monkeypatch):
         LIBRARY_UID=str(os.getuid()),
         LIBRARY_GID=str(os.getgid()),
         LIBRARY_HOME=str(client.base),
+        MYLIBRARY_ACCESS_NETWORK=client.network,
         DAOYUAN_FEISHU_ALLOWED_USERS="sample-owner",
     )
     subprocess.run(
@@ -53,7 +53,7 @@ def test_daoyuan_overlay_and_separate_confirmation(tmp_path, monkeypatch):
         check=True,
         timeout=30,
     )
-    name = "ml-p4-" + secrets.token_hex(6)
+    name = ml.LIBRARY + "-" + client.instance
 
     def compose(project, files, *args, check=True, payload=None):
         command = ["docker", "compose", "-p", project]
@@ -113,7 +113,6 @@ def test_daoyuan_overlay_and_separate_confirmation(tmp_path, monkeypatch):
     sandbox.write_text(
         yaml.safe_dump(
             {
-                "networks": {"library_access": {"name": name + "_access"}},
                 "services": {
                     "hermes-daoyuan": {
                         "entrypoint": [
@@ -180,7 +179,8 @@ def test_daoyuan_overlay_and_separate_confirmation(tmp_path, monkeypatch):
         )
 
     try:
-        service("up", "--wait", "--no-build", "mylibrary")
+        client.mode = "publish"
+        client.start_project(ml.LIBRARY, ["--publish", "--no-build"], False)
         client.expose("publish")
         # An existing profile tree is already accessible to Hermes. Keep
         # the separately mounted host export private to the host uid.
@@ -225,15 +225,11 @@ def test_daoyuan_overlay_and_separate_confirmation(tmp_path, monkeypatch):
         assert saved["status"] == "saved"
         # Exercise recovery against the real stopped publisher in our own
         # randomly named project. Do not substitute an actual user binding.
-        with monkeypatch.context() as sample:
-            sample.setattr(ml, "LIBRARY", name)
-            client.mode = "publish"
-            containers = client.containers(name, verify=False)
-            assert set(containers) == {"mylibrary", "publisher"}
-            client.save(**{name: {key: cid for key, (cid, _) in containers.items()}})
-            service("stop", "--timeout", "1", "publisher")
-            assert client.restart_original()
-            assert client.containers(name) == containers
+        containers = client.containers(ml.LIBRARY)
+        assert set(containers) == {"mylibrary", "publisher"}
+        service("stop", "--timeout", "1", "publisher")
+        assert client.restart_original()
+        assert client.containers(ml.LIBRARY) == containers
         gateway("restart", "--timeout", "1", "hermes-daoyuan")
         ready()
         assert dm("get_receipt", "check", {"job": draft["job"]}) == saved

@@ -15,7 +15,7 @@ if [[ "${1:-}" == "--remove" ]]; then
   fi
   exit 0
 fi
-python="$(resolve_python3)"
+python="$(resolve_python3 12)"
 render_plist() {
   "$python" - "$label" "${here%/launchd}/mylibrary.py" <<'PY'
 import plistlib

@@ -81,6 +81,9 @@ def host(tmp_path, monkeypatch):
                 project = next(v.split("=")[-1] for v in args if v.startswith("label="))
                 if project in self.projects:
                     return "a" * 64 + " running unrelated"
+                if project in (ml.LIBRARY, ml.MINI):
+                    return ""
+                project = project.rsplit("-", 1)[0]
                 return "\n".join(
                     f"{cid} {'exited' if cid in self.stopped else 'running'} {name}"
                     for name, cid in self.containers[project].items()
@@ -266,7 +269,9 @@ def test_compose_scope_and_generated_sources():
             "mylibrary-mini_access",
         )
     )
-    assert [v["name"] for v in spec["networks"].values()] == ["mylibrary-read_access"]
+    assert [v["name"] for v in spec["networks"].values()] == [
+        "${MYLIBRARY_ACCESS_NETWORK:-mylibrary-disabled}"
+    ]
     assert all(v["external"] for v in spec["networks"].values())
 
 
@@ -274,6 +279,12 @@ def test_stopped_containers_can_resume_after_off(host):
     host.deploy().prepare()
     assert host.containers[ml.MINI] and host.containers[ml.LIBRARY]
     host.deploy("off").prepare()
+    stopped = [args for args, _ in host.launches() if "stop" in args]
+    assert len(stopped) == 2
+    assert (
+        "scripts.library_service" in stopped[0]
+        and "scripts/daoyuan_service.py" in stopped[1]
+    )
     count = len(host.launches())
     host.deploy("off").stop()
     assert len(host.launches()) == count
@@ -383,11 +394,16 @@ def test_gateway_stamp_changes_on_capability_and_export_changes(host):
 
 
 def test_failed_runner_status_does_not_hide_query_health(host):
-    host.fail = "scripts/daoyuan_service.py up"
     obj = host.deploy()
-    obj.prepare()
+    assert obj.prepare() == "video"
     host.fail = "scripts/daoyuan_service.py status"
-    assert obj.status()["query"] and obj.status()["mode"] == "read"
+    status = obj.status()
+    assert status["query"] and status["mode"] == "video"
+    assert status["worker"] == {"status": "unavailable"}
+    assert any(
+        "scripts/daoyuan_service.py" in args and "status" in args
+        for args, _ in host.calls
+    )
 
 
 def test_login_does_not_adopt_stopped_project_or_start_other_agents(host):
@@ -566,10 +582,15 @@ def test_busy_host_does_not_stop_gateway_or_recreate_it(tmp_path):
             'echo "✅ 服务已启动"', code.index("_mylibrary_ready=false")
         )
     ]
+    startup = startup.replace(
+        'source "${SCRIPT_DIR}/lib/mylibrary-stack.sh"',
+        "mylibrary_stack_requested() { return 0; }; mylibrary_stack_open() { _ml_python=python3; }",
+    )
     fake = """set -eu
-SCRIPT_DIR=/unused
+SCRIPT_DIR="$PWD/scripts"
 BUILD_FLAG=""
 docker() { echo "FAKE_DOCKER $*"; }
+MYLIBRARY_MODE=read
 python3() { return 3; }
 """
     result = subprocess.run(
@@ -579,7 +600,7 @@ python3() { return 3; }
     stop = (ROOT / "scripts/stop.sh").read_text()
     record = tmp_path / ml.STATE / "managed.json"
     record.parent.mkdir(parents=True)
-    record.write_text("{}")
+    record.write_text('{"active":true,"source":"/absent","revision":"wrong"}')
     result = subprocess.run(
         ["bash", "-c", fake + stop, "scripts/stop.sh"],
         env=dict(os.environ, HOME=str(tmp_path)),
@@ -597,9 +618,13 @@ def test_defer_daoyuan_config_restarts_when_writer_is_busy(rotated, tmp_path):
     script = (ROOT / "scripts/start.sh").read_text()
     first = script.index("_mylibrary_ready=false")
     block = script[first : script.index("# mcp.servers / plugins.load", first)]
+    block = block.replace(
+        'source "${SCRIPT_DIR}/lib/mylibrary-stack.sh"',
+        "mylibrary_stack_requested() { return 0; }; mylibrary_stack_open() { _ml_python=python3; }",
+    )
     shell = """
 set -eu
-SCRIPT_DIR=/unused BUILD_FLAG=""
+SCRIPT_DIR="$PWD/scripts" BUILD_FLAG=""
 _hermes_auth_changed="$1"
 _tianyi_key_changed=false _daoyuan_started_before=old
 DAOYUAN_CRON_STATUS=written DAOYUAN_PAPER_QUEUE_STATUS=written
@@ -612,6 +637,7 @@ docker() {
         echo "$*" >> "$log"
     fi
 }
+MYLIBRARY_MODE=read
 python3() { return 3; }
 """
     log = tmp_path / "docker.log"
@@ -624,3 +650,272 @@ python3() { return 3; }
         "restart" in cmd and "hermes-daoyuan" in cmd
         for cmd in log.read_text().splitlines()
     )
+
+
+@pytest.mark.parametrize(
+    "value", ["FEISHU_ALLOWED_USERS=other", "HYDROLITAGENT_CAPTURE_OWNER=feishu:other"]
+)
+def test_shared_gateway_identity_conflict(host, value):
+    (host.home / ".hermes/.env").write_text(value + "\n")
+    with pytest.raises(ml.Error, match="OWNER_MISMATCH"):
+        host.deploy("read").prepare()
+    assert not host.launches()
+
+
+def test_failed_partial_worker_stops_before_read(host):
+    obj = host.deploy("video")
+    original = obj.launcher
+
+    def partial(tool, command, *args, **kwargs):
+        original(tool, command, *args, **kwargs)
+        if tool == ml.WORKER and command == "up":
+            raise ml.Error("SERVICE_FAILED")
+
+    obj.launcher = partial
+    assert obj.prepare() == "read"
+    assert not obj.managed["worker_active"]
+    commands = [args for args, _ in host.launches()]
+    assert "stop" in commands[1] and "scripts/daoyuan_service.py" in commands[1]
+
+
+@pytest.mark.parametrize("mode", ["off", "publish"])
+def test_stop_holds_worker_db_lock_through_transition(host, mode):
+    host.deploy("video").prepare()
+    obj = host.deploy(mode)
+    jobs = host.home / ".local/share/mylibrary-mini/disk/jobs"
+    jobs.mkdir(parents=True)
+    with sqlite3.connect(jobs / "jobs.sqlite") as conn:
+        conn.execute("CREATE TABLE jobs(status TEXT,pinned INTEGER)")
+    original = obj.launcher
+    checked = []
+
+    def race(tool, command, *args, **kwargs):
+        if (
+            tool == ml.WORKER
+            and command == "stop"
+            or tool == ml.CLIENT
+            and command in ("up", "stop")
+        ):
+            with sqlite3.connect(jobs / "jobs.sqlite", timeout=0) as writer:
+                with pytest.raises(sqlite3.OperationalError, match="locked"):
+                    writer.execute("BEGIN IMMEDIATE")
+                checked.append(True)
+        return original(tool, command, *args, **kwargs)
+
+    obj.launcher = race
+    obj.prepare()
+    assert checked == [True, True]
+
+
+def test_inactive_checkout_does_not_block_main_stack_stop(host, monkeypatch):
+    host.deploy("read").prepare()
+    host.deploy("off").stop()
+    monkeypatch.setenv("MYLIBRARY_DIR", "/absent")
+    host.deploy("off").stop()
+    assert host.deploy("off").status() == {"mode": "off"}
+
+
+def test_exec_rejects_unknown_programs(tmp_path):
+    with pytest.raises(ml.Error, match="UNSUPPORTED_COMMAND"):
+        ml.execute(["echo", "arbitrary"], env={}, cwd=tmp_path, timeout=1)
+
+
+def test_resolver_skips_older_interpreter(tmp_path):
+    import subprocess
+
+    earlier = tmp_path / "old"
+    later = tmp_path / "new"
+    earlier.mkdir()
+    later.mkdir()
+    old = earlier / "python3"
+    old.write_text('#!/bin/sh\ncase "$*" in *12*) exit 1 ;; *) exit 0 ;; esac\n')
+    old.chmod(0o755)
+    (later / "python3").symlink_to(sys.executable)
+    result = subprocess.run(
+        ["bash", "-c", "source scripts/lib/resolve-python3.sh; resolve_python3 12"],
+        cwd=ROOT,
+        env=dict(os.environ, PATH=f"{earlier}:{later}:" + os.environ["PATH"]),
+        text=True,
+        capture_output=True,
+        check=True,
+    )
+    assert Path(result.stdout.strip()) == later / "python3"
+
+
+def test_stack_lock_survives_helper_until_compose_finishes(tmp_path):
+    import fcntl
+    import subprocess
+
+    state = tmp_path / ml.STATE
+    state.mkdir(parents=True, mode=0o700)
+    env = {k: v for k, v in os.environ.items() if not k.startswith("HERMES_")}
+    env.update(HOME=str(tmp_path), MYLIBRARY_MODE="off")
+    # The caller keeps this open through docker compose, after the helper exits.
+    with (state / "lock").open("a") as inherited:
+        subprocess.run(
+            [
+                sys.executable,
+                str(ROOT / "scripts/mylibrary.py"),
+                "prepare",
+                "--stack-fd",
+                str(inherited.fileno()),
+            ],
+            env=env,
+            pass_fds=(inherited.fileno(),),
+            check=True,
+        )
+        with (state / "lock").open("a") as other:
+            with pytest.raises(BlockingIOError):
+                fcntl.flock(other, fcntl.LOCK_EX | fcntl.LOCK_NB)
+    with (state / "lock").open("a") as other:
+        fcntl.flock(other, fcntl.LOCK_EX | fcntl.LOCK_NB)
+
+
+def test_interrupted_launch_recovers_own_ids_only(host):
+    obj = host.deploy("read")
+    original = obj.launcher
+
+    def interrupted(*a, **kw):
+        original(*a, **kw)
+        raise KeyboardInterrupt
+
+    obj.launcher = interrupted
+    original_save = obj.save
+
+    def crash(**kw):
+        if ml.LIBRARY in kw:
+            raise KeyboardInterrupt
+        original_save(**kw)
+
+    obj.save = crash
+    with pytest.raises(KeyboardInterrupt):
+        obj.prepare()
+    assert obj.record.exists()
+    recovered = host.deploy("read")
+    assert recovered.prepare() == "read"
+    assert recovered.managed[ml.LIBRARY] == host.containers[ml.LIBRARY]
+    assert not recovered.managed.get("starting")
+    assert recovered.instance == obj.instance
+
+
+def test_only_pinned_launchers_use_scoped_projects(host):
+    obj = host.deploy()
+    obj.prepare()
+    for argv, env in host.calls:
+        if argv[0] == "docker":
+            assert "MYOPENCLAW_ML_INSTANCE" not in env
+        elif "up" in argv:
+            assert env["MYOPENCLAW_ML_INSTANCE"] == obj.instance
+    assert obj.network == f"mylibrary-read-{obj.instance}_access"
+    assert any("mylibrary-read-" + obj.instance in str(a) for a, _ in host.calls)
+
+
+@pytest.mark.parametrize(
+    "project,flag,file_flag",
+    [("mylibrary-read", "-p", "-f"), ("mylibrary-mini", "--project-name", "--file")],
+)
+def test_scoped_compose_arguments_and_worker_network(
+    project, flag, file_flag, tmp_path
+):
+    import subprocess
+
+    kind = "abc123" * 4
+    fake = tmp_path / "docker"
+    fake.write_text('#!/bin/sh\nprintf "%s\\n" "$@" "$LIBRARY_WORKER_NETWORK"\n')
+    fake.chmod(0o755)
+    adapter = ROOT / "scripts/lib/mylibrary-compose/docker"
+    env = dict(
+        os.environ,
+        MYOPENCLAW_ML_DOCKER=str(fake),
+        MYOPENCLAW_ML_INSTANCE=kind,
+        LIBRARY_WORKER_NETWORK="mylibrary-mini_access",
+    )
+    result = subprocess.run(
+        [str(adapter), "compose", flag, project, file_flag, "a file.yml", "up"],
+        env=env,
+        text=True,
+        capture_output=True,
+        check=True,
+    )
+    assert result.stdout.splitlines() == [
+        "compose",
+        "--project-name",
+        project + "-" + kind,
+        file_flag,
+        "a file.yml",
+        "up",
+        "mylibrary-mini-" + kind + "_access",
+    ]
+    assert (
+        subprocess.run(
+            [str(adapter), "compose", flag, "other", file_flag, "base.yml", "up"],
+            env=env,
+        ).returncode
+        == 2
+    )
+
+
+@pytest.mark.parametrize("rotated", ["true", "false"])
+def test_daoyuan_restart_requires_same_lock(tmp_path, rotated):
+    import subprocess
+
+    state = tmp_path / ml.STATE
+    state.mkdir(mode=0o700, parents=True)
+    (state / "lock").touch()
+    script = (ROOT / "scripts/start.sh").read_text()
+    first = script.index("_mylibrary_ready=false")
+    code = script[first : script.index("# mcp.servers / plugins.load", first)]
+    shell = """
+set -eu
+SCRIPT_DIR=$PWD/scripts BUILD_FLAG=""
+_hermes_auth_changed="$1" _tianyi_key_changed=false _daoyuan_started_before=old
+DAOYUAN_CRON_STATUS=written DAOYUAN_PAPER_QUEUE_STATUS=written
+DEFAULT_MCP_STATUS=unchanged CODER_MCP_STATUS=unchanged PQ_SKILL_CHANGED=false
+_hermes_started_before=old _coder_started_before=old
+docker() {
+ if [[ "$1" = inspect ]]; then echo old; return 0; fi
+ local rc=0
+ "$_ml_python" "$SCRIPT_DIR/mylibrary.py" stop >/dev/null 2>&1 || rc=$?
+ echo "$rc $*" >> "$log"
+}
+"""
+    log = tmp_path / "calls"
+    env = dict(
+        PATH=os.environ["PATH"], HOME=str(tmp_path), MYLIBRARY_MODE="off", log=str(log)
+    )
+    subprocess.run(
+        ["bash", "-c", shell + code, "script", rotated], cwd=ROOT, env=env, check=True
+    )
+    lines = log.read_text().splitlines()
+    assert all(
+        line.startswith("4 ")
+        for line in lines
+        if "hermes-daoyuan" in line or "up -d" in line
+    ), lines
+
+
+def test_client_launch_failure_does_not_leave_new_worker_running(host):
+    obj = host.deploy("video")
+    host.fail = "scripts.library_service up"
+    with pytest.raises(ml.Error, match="SERVICE_FAILED"):
+        obj.prepare()
+    assert not obj.managed.get("worker_active")
+
+
+@pytest.mark.parametrize("damage", ["missing", "noexec", "symlink", "recursive"])
+def test_scoped_adapter_must_be_invoked(host, monkeypatch, damage):
+    directory = host.project / "scripts/lib/mylibrary-compose"
+    directory.mkdir(parents=True)
+    adapter = directory / "docker"
+    if damage == "noexec":
+        adapter.write_text("not executable")
+    elif damage == "symlink":
+        adapter.symlink_to(sys.executable)
+    elif damage == "recursive":
+        adapter.write_text("#!/bin/sh\nexit 1")
+        adapter.chmod(0o700)
+        monkeypatch.setenv("PATH", str(directory) + ":" + os.environ["PATH"])
+    monkeypatch.setattr(ml, "ROOT", host.project)
+    with pytest.raises(ml.Error, match="DOCKER_ADAPTER_REQUIRED"):
+        host.deploy("read").prepare()
+    assert not host.launches()

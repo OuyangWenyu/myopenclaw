@@ -7,13 +7,15 @@ import hashlib
 import json
 import os
 import re
+import secrets
+import shutil
 import signal
 import sqlite3
 import subprocess
 import sys
 import tempfile
 import time
-from contextlib import closing, contextmanager
+from contextlib import closing, contextmanager, nullcontext
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -42,8 +44,9 @@ class Error(Exception):
 
 def execute(args, *, env, cwd, timeout):
     # No child stderr, argv, environment dump or compose config in the startup log.
-    with subprocess.Popen(
-        args,
+    # All commands are constructed here on the host. No shell, chat text,
+    # user-defined command names or expanded .env fields enter the argv.
+    options = dict(
         cwd=cwd,
         env=env,
         stdin=subprocess.DEVNULL,
@@ -51,7 +54,26 @@ def execute(args, *, env, cwd, timeout):
         stderr=subprocess.DEVNULL,
         start_new_session=True,
         text=True,
-    ) as child:
+        shell=False,
+    )
+    program, *command = args
+    if program == "git" and command[0] in ("status", "rev-parse"):
+        process = subprocess.Popen(["git", *command], **options)
+    elif program == "docker" and command[0] in (
+        "ps",
+        "start",
+        "context",
+        "compose",
+        "info",
+    ):
+        process = subprocess.Popen(["docker", *command], **options)
+    elif program == sys.executable and command[:3] == ["-E", "-s", "-B"]:
+        process = subprocess.Popen(
+            [sys.executable, "-E", "-s", "-B", *command[3:]], **options
+        )
+    else:
+        raise Error("UNSUPPORTED_COMMAND")
+    with process as child:
         try:
             output, _ = child.communicate(timeout=timeout)
         except subprocess.TimeoutExpired:
@@ -144,17 +166,28 @@ def writer_lock(folder):
         yield
 
 
-def worker_idle(home):
+@contextmanager
+def idle_worker(home):
+    """Use the Worker's own BEGIN IMMEDIATE protocol until both services stop."""
     db = home / ".local/share/mylibrary-mini/disk/jobs/jobs.sqlite"
-    if db.exists():
-        with closing(
-            sqlite3.connect(db.as_uri() + "?mode=ro", uri=True, timeout=1)
-        ) as conn:
+    if not db.exists():
+        yield
+        return
+    if db.resolve() != db:
+        raise Error("UNSAFE_DIRECTORY")
+    with closing(
+        sqlite3.connect(db.as_uri() + "?mode=rw", uri=True, timeout=1)
+    ) as conn:
+        try:
+            conn.execute("BEGIN IMMEDIATE")
             if conn.execute(
                 "SELECT 1 FROM jobs WHERE pinned=1 OR status IN "
                 "('running','queued','stopping','awaiting_upload') LIMIT 1"
             ).fetchone():
                 raise Error("WORKER_BUSY")
+        except sqlite3.OperationalError:
+            raise Error("WORKER_BUSY") from None
+        yield
 
 
 class Integration:
@@ -192,14 +225,38 @@ class Integration:
         }
         self.env["HOME"] = str(home)
         self.managed = read_json(self.record) if self.record.exists() else {}
-        if self.managed and (
+        if self.managed.get("active") and (
             self.managed.get("source") != str(self.source)
             or self.managed.get("revision") != REVISION
         ):
             raise Error("MANAGED_VERSION_CHANGED")
 
-    def call(self, *args, worker=False, timeout=15):
+        self.instance = self.managed.get("instance") or secrets.token_hex(12)
+        if not re.fullmatch("[0-9a-f]{24}", self.instance):
+            raise Error("INVALID_STATE")
+        self.network = f"{LIBRARY}-{self.instance}_access"
+
+    def call(self, *args, worker=False, timeout=15, scoped=False):
         env = self.env.copy()
+        if scoped:
+            # Only the pinned subprocess sees the project-name adapter.
+            docker = shutil.which("docker")
+            if not docker or not Path(docker).is_absolute():
+                raise Error("DOCKER_UNAVAILABLE")
+            adapter = ROOT / "scripts/lib/mylibrary-compose/docker"
+            scoped_path = str(adapter.parent) + os.pathsep + env["PATH"]
+            if (
+                not adapter.is_file()
+                or adapter.resolve() != adapter
+                or shutil.which("docker", path=scoped_path) != str(adapter)
+                or adapter.samefile(docker)
+            ):
+                raise Error("DOCKER_ADAPTER_REQUIRED")
+            env.update(
+                MYOPENCLAW_ML_INSTANCE=self.instance,
+                MYOPENCLAW_ML_DOCKER=docker,
+                PATH=scoped_path,
+            )
         if worker:
             env.update(self.models)
         return self.run(list(args), env=env, cwd=self.source, timeout=timeout)
@@ -213,6 +270,7 @@ class Integration:
             *tool,
             command,
             *args,
+            scoped=True,
             worker=tool == WORKER and command == "up",
             timeout=1200 if build else 180,
         )
@@ -248,16 +306,15 @@ class Integration:
             or settings.get("owner") != self.owner
         ):
             raise Error("OWNER_MISMATCH")
-        profile_env = selected(
-            self.profile / ".env",
-            {"FEISHU_ALLOWED_USERS", "HYDROLITAGENT_CAPTURE_OWNER"},
-        )
-        if (
-            profile_env.get("FEISHU_ALLOWED_USERS", self.owner) != self.owner
-            or profile_env.get("HYDROLITAGENT_CAPTURE_OWNER", "feishu:" + self.owner)
-            != "feishu:" + self.owner
-        ):
-            raise Error("OWNER_MISMATCH")
+        # Either dotenv file can override values injected by Compose.
+        identity = {
+            "FEISHU_ALLOWED_USERS": self.owner,
+            "HYDROLITAGENT_CAPTURE_OWNER": "feishu:" + self.owner,
+        }
+        for directory in (self.home / ".hermes", self.profile):
+            configured = selected(directory / ".env", identity)
+            if any(identity[key] != value for key, value in configured.items()):
+                raise Error("OWNER_MISMATCH")
         if settings.get("vault") == "sample" or not settings.get("remote"):
             raise Error("REAL_BINDING_REQUIRED")
 
@@ -344,7 +401,12 @@ class Integration:
 
     def save(self, **changes):
         private_dir(self.state)
-        self.managed.update(revision=REVISION, source=str(self.source), **changes)
+        self.managed.update(
+            revision=REVISION,
+            source=str(self.source),
+            instance=self.instance,
+            **changes,
+        )
         atomic_write(self.record, json.dumps(self.managed).encode())
 
     def containers(self, project, *, verify=True):
@@ -355,7 +417,7 @@ class Integration:
             "--all",
             "--no-trunc",
             "--filter",
-            "label=com.docker.compose.project=" + project,
+            "label=com.docker.compose.project=" + project + "-" + self.instance,
             "--format",
             '{{.ID}} {{.State}} {{.Label "com.docker.compose.service"}}',
         )
@@ -380,17 +442,41 @@ class Integration:
     def start_project(self, project, flags, build):
         tool = WORKER if project == MINI else CLIENT
         self.containers(project)
+        # Persist the private namespace before Compose can create anything.
+        self.save(active=True, starting=project)
         try:
             self.launcher(tool, "up", *flags, build=build)
         finally:
             # Even a failed health check may leave a partially launched project.
-            instances = self.containers(project, verify=False)
-            changes = {project: {name: cid for name, (cid, _) in instances.items()}}
-            if project == MINI:
-                changes["worker_active"] = bool(instances)
-            self.save(active=True, **changes)
+            self.finish_start()
+
+    def finish_start(self):
+        """Reconcile a host interruption only in this installation's namespace."""
+        project = self.managed.get("starting")
+        if project is None:
+            return
+        if project not in (LIBRARY, MINI):
+            raise Error("INVALID_STATE")
+        instances = self.containers(project, verify=False)
+        changes = {project: {name: cid for name, (cid, _) in instances.items()}}
+        if project == MINI:
+            changes["worker_active"] = bool(instances)
+        self.save(starting=None, **changes)
 
     def guard(self, *, starting=False):
+        self.finish_start()
+        if starting:
+            # Refuse independently managed services sharing the same data.
+            for project in (LIBRARY, MINI) if self.mode == "video" else (LIBRARY,):
+                if self.call(
+                    "docker",
+                    "ps",
+                    "--all",
+                    "--quiet",
+                    "--filter",
+                    "label=com.docker.compose.project=" + project,
+                ):
+                    raise Error("UNMANAGED_SERVICE")
         self.containers(LIBRARY)
         if self.managed.get("worker_active") or (starting and self.mode == "video"):
             self.containers(MINI)
@@ -450,10 +536,10 @@ class Integration:
                 pass
         raise Error("RECOVERY_REQUIRED")
 
-    def idle(self):
-        journal_clear(self.base / "journal/state")
-        if self.managed.get(MINI):
-            worker_idle(self.home)
+    def worker_lock(self):
+        if self.managed.get("worker_active"):
+            return idle_worker(self.home)
+        return nullcontext()
 
     def prepare(self, *, build=False):
         if self.mode == "off":
@@ -465,24 +551,43 @@ class Integration:
         self.check_skills()
         same = self.managed.get("mode") == self.mode and not build
         with writer_lock(self.base / "journal/state"):
+            if self.mode != "video" and self.managed.get("worker_active"):
+                # Reject new submissions throughout a downgrade, including
+                # while the publishing side is still being reconfigured.
+                journal_clear(self.base / "journal/state")
+                with self.worker_lock():
+                    return self._start(build)
             try:
-                self.idle()
+                journal_clear(self.base / "journal/state")
+                # A normal Worker up needs the queue for its health checks.
+                with self.worker_lock():
+                    pass
             except Error as error:
                 if not same or str(error) not in ("WORKER_BUSY", "PENDING_PUBLICATION"):
                     raise
                 return self.recover_busy()
             return self._start(build)
 
+    def stop_worker(self):
+        if self.managed.get("worker_active"):
+            self.containers(MINI)
+            self.launcher(WORKER, "stop")
+            self.save(worker_active=False)
+
     def _start(self, build):
         actual = self.mode
+        existing_worker = self.managed.get("worker_active")
         if actual == "video":
             rebuild = build or not self.managed.get("worker_built")
             try:
                 self.start_project(MINI, [] if rebuild else ["--no-build"], rebuild)
                 self.save(worker_built=True)
-            except Error:
-                # Keep reads available without reviving the old writer.
-                self.idle()
+            except Error as exc:
+                if str(exc) not in ("SERVICE_FAILED", "SERVICE_TIMEOUT"):
+                    raise
+                # A failed probe may leave a running, credentialed Worker.
+                with self.worker_lock():
+                    self.stop_worker()
                 actual = "read"
                 print("MyLibrary: WORKER_UNAVAILABLE, read only", file=sys.stderr)
         flags = []
@@ -493,10 +598,15 @@ class Integration:
         rebuild = build or not self.managed.get("built")
         if not rebuild:
             flags.append("--no-build")
-        self.start_project(LIBRARY, flags, rebuild)
-        if self.mode != "video" and self.managed.get("worker_active"):
-            self.launcher(WORKER, "stop")
-            self.save(worker_active=False)
+        try:
+            self.start_project(LIBRARY, flags, rebuild)
+        except Error:
+            if actual == "video" and not existing_worker:
+                with self.worker_lock():
+                    self.stop_worker()
+            raise
+        if actual != "video":
+            self.stop_worker()
         self.expose(actual)
         self.save(mode=actual, built=True)
         return actual
@@ -506,15 +616,14 @@ class Integration:
             return
         self.validate_source()
         self.guard()
-        with writer_lock(self.base / "journal/state"):
-            self.idle()
+        with writer_lock(self.base / "journal/state"), self.worker_lock():
+            journal_clear(self.base / "journal/state")
             self._stop()
 
     def _stop(self):
         if self.managed.get(LIBRARY):
             self.launcher(CLIENT, "stop")
-        if self.managed.get("worker_active"):
-            self.launcher(WORKER, "stop")
+        self.stop_worker()
         self.expose("off")
         self.save(active=False, mode="off", worker_active=False)
 
@@ -579,6 +688,7 @@ class Integration:
         env.update(HOST_UID=str(os.getuid()), HOST_GID=str(os.getgid()))
         command = ["docker", "compose", "-f", "docker-compose.yml"]
         if mode != "off":
+            env["MYLIBRARY_ACCESS_NETWORK"] = self.network
             env["MYLIBRARY_CLIENT_STAMP"] = self.stamp()
             env[OWNER] = self.owner
             command.extend(["-f", "docker-compose.mylibrary.yml"])
@@ -605,6 +715,7 @@ def main():
         ),
     )
     parser.add_argument("--build", action="store_true")
+    parser.add_argument("--stack-fd", type=int, help=argparse.SUPPRESS)
     args = parser.parse_args()
     if args.build and args.action != "prepare":
         parser.error("--build is only valid with prepare")
@@ -628,7 +739,20 @@ def main():
     ):
         raise Error("RUN_ON_HOST")
     private_dir(state)
-    with (state / "lock").open("a") as lock:
+    # flock is associated with the open file description. When called by
+    # start/stop, the parent shell keeps the descriptor through Compose.
+    path = state / "lock"
+    if args.stack_fd is not None:
+        if (
+            args.action not in ("prepare", "stop")
+            or args.stack_fd < 3
+            or not os.path.samestat(path.stat(), os.fstat(args.stack_fd))
+        ):
+            raise Error("INVALID_LOCK")
+        handle = os.fdopen(args.stack_fd, "a")
+    else:
+        handle = path.open("a")
+    with handle as lock:
         try:
             fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
         except BlockingIOError:
@@ -636,7 +760,7 @@ def main():
         obj = Integration(ROOT, home)
         if args.action == "prepare":
             mode = obj.prepare(build=args.build)
-            print(obj.stamp() if mode != "off" else "off")
+            print(obj.stamp() + " " + obj.network if mode != "off" else "off")
         elif args.action == "resume":
             print(obj.resume())
         elif args.action == "status":
@@ -659,9 +783,10 @@ if __name__ == "__main__":
             "WRITER_BUSY",
             "WORKER_BUSY",
             "PENDING_PUBLICATION",
-            "INTEGRATION_BUSY",
             "RECOVERY_REQUIRED",
         }
+        if str(exc) == "INTEGRATION_BUSY":
+            sys.exit(4)
         sys.exit(3 if str(exc) in busy else 2)
     except (OSError, ValueError, KeyError, sqlite3.Error):
         print("MyLibrary: CHECK_LOCAL_CONFIG", file=sys.stderr)

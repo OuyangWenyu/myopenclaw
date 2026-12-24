@@ -30,4 +30,4 @@ services:
 networks:
   library_access:
     external: true
-    name: mylibrary-read_access
+    name: "${MYLIBRARY_ACCESS_NETWORK:-mylibrary-disabled}"

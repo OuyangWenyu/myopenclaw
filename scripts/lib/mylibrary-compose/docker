@@ -1,0 +1,18 @@
+#!/bin/bash
+# Scoped to the pinned MyLibrary launchers. They pass explicit -p names
+# (which take precedence over COMPOSE_PROJECT_NAME). Change only those two
+# names and their cross-project network. Leave the user's Docker CLI alone.
+set -eu
+[[ "${MYOPENCLAW_ML_INSTANCE:-}" =~ ^[a-f0-9]{24}$ ]] || exit 2
+[[ "${MYOPENCLAW_ML_DOCKER:-}" == /* && "$#" -ge 5 && "$1" == compose ]] || exit 2
+case "$2:$3:$4" in
+    -p:mylibrary-read:-f|--project-name:mylibrary-mini:--file) ;;
+    *) exit 2 ;;
+esac
+if [[ -n "${LIBRARY_WORKER_NETWORK:-}" ]]; then
+    [[ "$LIBRARY_WORKER_NETWORK" == mylibrary-mini_access ]] || exit 2
+    export LIBRARY_WORKER_NETWORK="mylibrary-mini-${MYOPENCLAW_ML_INSTANCE}_access"
+fi
+project="$3-${MYOPENCLAW_ML_INSTANCE}"
+shift 3
+exec "$MYOPENCLAW_ML_DOCKER" compose --project-name "$project" "$@"

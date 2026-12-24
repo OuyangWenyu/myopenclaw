@@ -934,23 +934,30 @@ _daoyuan_started_before="$(docker inspect hermes-daoyuan --format '{{.State.Star
 # successful preflight. Keep the original path when disabled or unavailable.
 _mylibrary_ready=false
 _mylibrary_busy=false
-if _ml_stamp="$(python3 "${SCRIPT_DIR}/mylibrary.py" prepare ${BUILD_FLAG})"; then
-  if [[ "${_ml_stamp}" =~ ^[0-9a-f]{64}$ ]]; then
-    if MYLIBRARY_CLIENT_STAMP="${_ml_stamp}" docker compose -f docker-compose.yml \
-        -f docker-compose.mylibrary.yml up -d ${BUILD_FLAG}; then
-      _mylibrary_ready=true
-      echo "📚 已为道元接入 MyLibrary"
-    else
-      echo "⚠️  MyLibrary 挂载失败，继续启动基础服务"
+source "${SCRIPT_DIR}/lib/mylibrary-stack.sh"
+if mylibrary_stack_requested && mylibrary_stack_open; then
+  if _ml_stamp="$("${_ml_python}" "${SCRIPT_DIR}/mylibrary.py" prepare --stack-fd 9 ${BUILD_FLAG})"; then
+    if [[ "${_ml_stamp}" =~ ^([0-9a-f]{64})[[:space:]](mylibrary-read-[a-f0-9]{24}_access)$ ]]; then
+      if MYLIBRARY_CLIENT_STAMP="${BASH_REMATCH[1]}" MYLIBRARY_ACCESS_NETWORK="${BASH_REMATCH[2]}" \
+          docker compose -f docker-compose.yml -f docker-compose.mylibrary.yml up -d ${BUILD_FLAG}; then
+        _mylibrary_ready=true
+        echo "📚 已为道元接入 MyLibrary"
+      else
+        echo "⚠️  MyLibrary 挂载失败，继续启动基础服务"
+      fi
     fi
+  else
+    case "$?" in
+      4) echo "MyLibrary 正在执行另一项启停操作，请稍后重试" >&2; exit 1 ;;
+      3)
+        _mylibrary_busy=true
+        echo "⚠️  MyLibrary 忙，暂缓重建容器。任务完成后请重跑启动脚本以应用配置。"
+        docker compose up -d --no-recreate
+        _mylibrary_ready=true
+        ;;
+      *) echo "⚠️  MyLibrary 未就绪，继续启动基础服务。请检查 python3 scripts/mylibrary.py status" ;;
+    esac
   fi
-elif [[ "$?" == 3 ]]; then
-  _mylibrary_busy=true
-  echo "⚠️  MyLibrary 忙，暂缓重建容器。任务完成后请重跑启动脚本以应用配置。"
-  docker compose up -d --no-recreate
-  _mylibrary_ready=true
-else
-  echo "⚠️  MyLibrary 未就绪，继续启动基础服务。请检查 python3 scripts/mylibrary.py status"
 fi
 if [[ "${_mylibrary_ready}" != true ]]; then
   docker compose up -d ${BUILD_FLAG}
@@ -1030,6 +1037,9 @@ if [[ "${_mylibrary_busy}" != true && "${_hermes_auth_changed}" != "true" && "${
   restart_hermes_for_mcp hermes-daoyuan "written:paper-queue" \
     "${_daoyuan_started_before}" "道元"
 fi
+
+# This covers all gateway restart hooks as well as the initial Compose up.
+exec 9>&-
 
 # mcp.servers / plugins.load 的配置变更不会热加载，必须重启网关才生效
 # （实测日志：config change requires gateway restart (plugins.load)）。
