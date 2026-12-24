@@ -62,6 +62,7 @@ def host(tmp_path, monkeypatch):
             self.projects = set()
             self.containers = {ml.LIBRARY: {}, ml.MINI: {}}
             self.stopped = set()
+            self.owner_tag = "unset"
             self.fail = None
             self.revision = ml.REVISION
 
@@ -91,7 +92,7 @@ def host(tmp_path, monkeypatch):
                     return ""
                 project = project.rsplit("-", 1)[0]
                 return "\n".join(
-                    f"{cid} {'exited' if cid in self.stopped else 'running'} {name}"
+                    f"{cid} {'exited' if cid in self.stopped else 'running'} {name} {self.owner_tag}"
                     for name, cid in self.containers[project].items()
                 )
             if args[:2] == ["docker", "start"]:
@@ -99,6 +100,7 @@ def host(tmp_path, monkeypatch):
             if self.fail and self.fail in " ".join(args):
                 raise ml.Error("SERVICE_FAILED")
             if "up" in args and args[0] != "docker":
+                self.owner_tag = env["MYOPENCLAW_ML_OWNER"]
                 if "scripts.library_service" in args:
                     self.containers[ml.LIBRARY]["mylibrary"] = "1" * 64
                     if "--publish" in args:
@@ -834,6 +836,7 @@ def test_scoped_compose_arguments_and_worker_network(
         os.environ,
         MYOPENCLAW_ML_DOCKER=str(fake),
         MYOPENCLAW_ML_INSTANCE=kind,
+        MYOPENCLAW_ML_OWNER="e" * 32,
         LIBRARY_WORKER_NETWORK="mylibrary-mini_access",
     )
     result = subprocess.run(
@@ -849,6 +852,8 @@ def test_scoped_compose_arguments_and_worker_network(
         project + "-" + kind,
         file_flag,
         "a file.yml",
+        "--file",
+        str(adapter.parent / ("mini.yml" if project == ml.MINI else "read.yml")),
         "up",
         "mylibrary-mini-" + kind + "_access",
     ]
@@ -924,4 +929,30 @@ def test_scoped_adapter_must_be_invoked(host, monkeypatch, damage):
     monkeypatch.setattr(ml, "ROOT", host.project)
     with pytest.raises(ml.Error, match="DOCKER_ADAPTER_REQUIRED"):
         host.deploy("read").prepare()
+    assert not host.launches()
+
+
+@pytest.mark.parametrize(
+    "argv",
+    [
+        ["git", "status", "--unexpected"],
+        ["docker", "compose", "version"],
+        ["docker", "ps", "--format", "unexpected"],
+        ["docker", "start", "not-a-container-id"],
+        [sys.executable, "-E", "-s", "-B", "-c", "pass"],
+        [sys.executable, "-E", "-s", "-B", "-m", "unlisted.module"],
+    ],
+)
+def test_only_fixed_host_commands_are_allowed(tmp_path, argv):
+    with pytest.raises(ml.Error, match="UNSUPPORTED_COMMAND"):
+        ml.execute(argv, env={}, cwd=tmp_path, timeout=1)
+
+
+def test_interrupted_launch_cannot_adopt_containers_without_owner_label(host):
+    obj = host.deploy("read")
+    obj.save(active=True, starting=ml.LIBRARY)
+    host.containers[ml.LIBRARY]["mylibrary"] = "e" * 64
+    host.owner_tag = "unrelated"
+    with pytest.raises(ml.Error, match="UNMANAGED_SERVICE"):
+        host.deploy("off").stop()
     assert not host.launches()

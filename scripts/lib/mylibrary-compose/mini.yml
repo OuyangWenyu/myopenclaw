@@ -1,0 +1,6 @@
+services:
+  api:
+    labels: &managed
+      ai.myopenclaw.owner: "${MYOPENCLAW_ML_OWNER:?}"
+  runner:
+    labels: *managed

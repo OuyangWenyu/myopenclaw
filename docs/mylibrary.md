@@ -83,7 +83,7 @@ python3 scripts/mylibrary.py status
 
 ## 登录恢复和回滚
 
-首次启动生成独立实例标识，先写入宿主的 `managed.json` 再创建容器。配套启动器使用固定项目名，因此只在它的子进程内通过 `scripts/lib/mylibrary-compose/docker` 给两个项目及互联网络追加实例标识。主栈、用户终端和手动运行的 Docker 命令不受影响。不要在同一份数据上再启动独立的 MyLibrary 服务。
+首次启动生成独立实例标识和归属标签，先写入宿主的 `managed.json` 再创建容器。中断恢复时会核对归属标签。已有容器还会核对记录的容器 ID。配套启动器使用固定项目名，因此只在它的子进程内通过 `scripts/lib/mylibrary-compose/docker` 给两个项目及互联网络追加实例标识。主栈、用户终端和手动运行的 Docker 命令不受影响。不要在同一份数据上再启动独立的 MyLibrary 服务。
 
 - 首次启动成功后，可用 `./scripts/launchd/install-mylibrary.sh --print` 检查 LaunchAgent，去掉参数安装。Mac 登录后需启动 Docker Desktop。恢复脚本限时等待 Docker、调用原启动器检查任务盘，再接入道元。不会自动接管从未启动或已显式停止的服务。移除用 `./scripts/launchd/install-mylibrary.sh --remove`。
 - 配置和技能发生变化时，Compose 通过内容摘要识别需要更新的道元容器。请保留固定版本源码和路径。避免在有任务或未完成发布时切换模式、升级或停止。出现 `PENDING_PUBLICATION`、`WRITER_BUSY` 或 `WORKER_BUSY` 时，先核对并用原服务恢复任务，保留任务盘和发布日志。同模式恢复只会尝试启动原来停止的容器，不替用户重新提交。若收到 UNMANAGED_SERVICE 或 RECOVERY_REQUIRED，请核对同名项目及原容器 ID，不要删除托管记录或直接启动第二套发布服务。

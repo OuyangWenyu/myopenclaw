@@ -1,12 +1,14 @@
 #!/bin/bash
 # Scoped to the pinned MyLibrary launchers. They pass explicit -p names
-# (which take precedence over COMPOSE_PROJECT_NAME). Change only those two
+# (which take precedence over COMPOSE_PROJECT_NAME). Label the managed services and scope those two
 # names and their cross-project network. Leave the user's Docker CLI alone.
 set -eu
 [[ "${MYOPENCLAW_ML_INSTANCE:-}" =~ ^[a-f0-9]{24}$ ]] || exit 2
+[[ "${MYOPENCLAW_ML_OWNER:-}" =~ ^[a-f0-9]{32}$ ]] || exit 2
 [[ "${MYOPENCLAW_ML_DOCKER:-}" == /* && "$#" -ge 5 && "$1" == compose ]] || exit 2
 case "$2:$3:$4" in
-    -p:mylibrary-read:-f|--project-name:mylibrary-mini:--file) ;;
+    -p:mylibrary-read:-f) label=read ;;
+    --project-name:mylibrary-mini:--file) label=mini ;;
     *) exit 2 ;;
 esac
 if [[ -n "${LIBRARY_WORKER_NETWORK:-}" ]]; then
@@ -15,4 +17,13 @@ if [[ -n "${LIBRARY_WORKER_NETWORK:-}" ]]; then
 fi
 project="$3-${MYOPENCLAW_ML_INSTANCE}"
 shift 3
-exec "$MYOPENCLAW_ML_DOCKER" compose --project-name "$project" "$@"
+files=()
+while [[ "${1:-}" == "-f" || "${1:-}" == "--file" ]]; do
+    files+=("$1" "$2")
+    if [[ "$2" == */compose.library-publish.yml ]]; then
+        label=publish
+    fi
+    shift 2
+done
+exec "$MYOPENCLAW_ML_DOCKER" compose --project-name "$project" "${files[@]}" \
+    --file "${BASH_SOURCE[0]%/*}/$label.yml" "$@"

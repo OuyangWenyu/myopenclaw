@@ -38,6 +38,65 @@ WORKER = ("scripts/daoyuan_service.py",)
 STATE = ".local/share/myopenclaw-mylibrary"
 
 
+MOUNT_DISK = (
+    "from pathlib import Path; "
+    "from scripts.daoyuan_service import mount_disk,volume; "
+    "home=Path.home()/'.local/share/mylibrary-mini'; "
+    "(home/'volume-id').read_text(); mount_disk(home); volume(home)"
+)
+CONTAINER_FORMAT = '{{.ID}} {{.State}} {{.Label "com.docker.compose.service"}} {{.Label "ai.myopenclaw.owner"}}'
+FILTER = "label=com.docker.compose.project="
+GATEWAY = ("up", "-d", "--no-deps", "--no-build", "hermes-daoyuan")
+GATEWAY_FILES = ("-f", "docker-compose.yml")
+OVERLAY = ("-f", "docker-compose.mylibrary.yml")
+
+
+def docker_command(command):
+    """Validate even the Docker calls assembled from a saved deployment."""
+    if command in {
+        ("context", "inspect", "--format", "{{.Endpoints.docker.Host}}"),
+        ("info", "--format", "{{.ServerVersion}}"),
+        ("compose", *GATEWAY_FILES, *GATEWAY),
+        ("compose", *GATEWAY_FILES, *OVERLAY, *GATEWAY),
+        *(
+            ("ps", "--all", "--quiet", "--filter", FILTER + name)
+            for name in (LIBRARY, MINI)
+        ),
+    }:
+        return True
+    if command[:1] == ("start",):
+        return 2 <= len(command) <= 5 and all(
+            re.fullmatch("[0-9a-f]{64}", cid) for cid in command[1:]
+        )
+    return (
+        len(command) == 7
+        and command[:4] == ("ps", "--all", "--no-trunc", "--filter")
+        and re.fullmatch(
+            re.escape(FILTER) + r"mylibrary-(read|mini)-[0-9a-f]{24}", command[4]
+        )
+        and command[5:] == ("--format", CONTAINER_FORMAT)
+    )
+
+
+PYTHON_COMMANDS = {
+    ("-c", MOUNT_DISK),
+    (*CLIENT, "check"),
+    (*CLIENT, "stop"),
+    (*WORKER, "stop"),
+    (*WORKER, "status"),
+    *(
+        (*tool, "up", *flags, *build)
+        for tool, flags in (
+            (CLIENT, ()),
+            (CLIENT, ("--publish",)),
+            (CLIENT, ("--publish", "--worker")),
+            (WORKER, ()),
+        )
+        for build in ((), ("--no-build",))
+    ),
+}
+
+
 class Error(Exception):
     """Only fixed, non-sensitive codes may be printed by the launcher."""
 
@@ -56,20 +115,25 @@ def execute(args, *, env, cwd, timeout):
         text=True,
         shell=False,
     )
-    program, *command = args
-    if program == "git" and command[0] in ("status", "rev-parse"):
+    program, command = args[0], tuple(args[1:])
+    if program == "git" and command in {
+        ("status", "--porcelain", "--untracked-files=all"),
+        ("rev-parse", "HEAD"),
+    }:
         process = subprocess.Popen(["git", *command], **options)
-    elif program == "docker" and command[0] in (
-        "ps",
-        "start",
-        "context",
-        "compose",
-        "info",
-    ):
+    elif program == "docker" and docker_command(command):
         process = subprocess.Popen(["docker", *command], **options)
-    elif program == sys.executable and command[:3] == ["-E", "-s", "-B"]:
+    elif (
+        program == sys.executable
+        and command[:3] == ("-E", "-s", "-B")
+        and command[3:] in PYTHON_COMMANDS
+    ):
+        # Invoke exactly the selected Python interpreter, even if the
+        # interactive user's first python3 is older than the required one.
         process = subprocess.Popen(
-            [sys.executable, "-E", "-s", "-B", *command[3:]], **options
+            ["python3", "-E", "-s", "-B", *command[3:]],
+            executable=sys.executable,
+            **options,
         )
     else:
         raise Error("UNSUPPORTED_COMMAND")
@@ -232,7 +296,10 @@ class Integration:
             raise Error("MANAGED_VERSION_CHANGED")
 
         self.instance = self.managed.get("instance") or secrets.token_hex(12)
-        if not re.fullmatch("[0-9a-f]{24}", self.instance):
+        self.owner_tag = self.managed.get("owner_tag") or secrets.token_hex(16)
+        if not re.fullmatch("[0-9a-f]{32}", self.owner_tag) or not re.fullmatch(
+            "[0-9a-f]{24}", self.instance
+        ):
             raise Error("INVALID_STATE")
         self.network = f"{LIBRARY}-{self.instance}_access"
 
@@ -254,6 +321,7 @@ class Integration:
                 raise Error("DOCKER_ADAPTER_REQUIRED")
             env.update(
                 MYOPENCLAW_ML_INSTANCE=self.instance,
+                MYOPENCLAW_ML_OWNER=self.owner_tag,
                 MYOPENCLAW_ML_DOCKER=docker,
                 PATH=scoped_path,
             )
@@ -405,6 +473,7 @@ class Integration:
             revision=REVISION,
             source=str(self.source),
             instance=self.instance,
+            owner_tag=self.owner_tag,
             **changes,
         )
         atomic_write(self.record, json.dumps(self.managed).encode())
@@ -417,9 +486,9 @@ class Integration:
             "--all",
             "--no-trunc",
             "--filter",
-            "label=com.docker.compose.project=" + project + "-" + self.instance,
+            FILTER + project + "-" + self.instance,
             "--format",
-            '{{.ID}} {{.State}} {{.Label "com.docker.compose.service"}}',
+            CONTAINER_FORMAT,
         )
         allowed = (
             {"mylibrary", "publisher"} if project == LIBRARY else {"api", "runner"}
@@ -427,9 +496,13 @@ class Integration:
         result = {}
         for line in output.splitlines():
             fields = line.split()
-            if len(fields) != 3 or not re.fullmatch("[0-9a-f]{64}", fields[0]):
+            if (
+                len(fields) != 4
+                or fields[3] != self.owner_tag
+                or not re.fullmatch("[0-9a-f]{64}", fields[0])
+            ):
                 raise Error("UNMANAGED_SERVICE")
-            cid, state, name = fields
+            cid, state, name, _ = fields
             if (
                 name not in allowed
                 or name in result
@@ -474,7 +547,7 @@ class Integration:
                     "--all",
                     "--quiet",
                     "--filter",
-                    "label=com.docker.compose.project=" + project,
+                    FILTER + project,
                 ):
                     raise Error("UNMANAGED_SERVICE")
         self.containers(LIBRARY)
@@ -491,10 +564,7 @@ class Integration:
                 "-s",
                 "-B",
                 "-c",
-                "from pathlib import Path; "
-                "from scripts.daoyuan_service import mount_disk,volume; "
-                "home=Path.home()/'.local/share/mylibrary-mini'; "
-                "(home/'volume-id').read_text(); mount_disk(home); volume(home)",
+                MOUNT_DISK,
                 timeout=60,
             )
 
@@ -686,14 +756,14 @@ class Integration:
         mode = self.prepare()
         env = self.env.copy()
         env.update(HOST_UID=str(os.getuid()), HOST_GID=str(os.getgid()))
-        command = ["docker", "compose", "-f", "docker-compose.yml"]
+        command = ["docker", "compose", *GATEWAY_FILES]
         if mode != "off":
             env["MYLIBRARY_ACCESS_NETWORK"] = self.network
             env["MYLIBRARY_CLIENT_STAMP"] = self.stamp()
             env[OWNER] = self.owner
-            command.extend(["-f", "docker-compose.mylibrary.yml"])
+            command.extend(OVERLAY)
         self.run(
-            [*command, "up", "-d", "--no-deps", "--no-build", "hermes-daoyuan"],
+            [*command, *GATEWAY],
             cwd=self.project,
             env=env,
             timeout=150,
