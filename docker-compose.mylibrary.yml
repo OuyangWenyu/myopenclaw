@@ -1,0 +1,33 @@
+# Optional overlay, after scripts/mylibrary.py prepare verifies the local services.
+# Keep the generated agents and their shared network unchanged.
+services:
+  hermes-daoyuan:
+    networks: [library_access]
+    labels:
+      ai.myopenclaw.mylibrary-client: "${MYLIBRARY_CLIENT_STAMP:-disabled}"
+    environment:
+      HYDROLITAGENT_CAPTURE_OWNER: "feishu:${DAOYUAN_FEISHU_ALLOWED_USERS:-}"
+    entrypoint: ["/bin/bash", "/run/mylibrary-entrypoint.sh"]
+    tmpfs:
+      - /opt/mylibrary:size=2m,noexec,nosuid,nodev,mode=0700
+    volumes:
+      - type: bind
+        source: ${HOME}/.local/share/mylibrary-read/daoyuan
+        target: /run/mylibrary-export
+        read_only: true
+        bind: {create_host_path: false}
+      - type: bind
+        source: ${HOME}/.local/share/myopenclaw-mylibrary/skills
+        target: /run/mylibrary-skills
+        read_only: true
+        bind: {create_host_path: false}
+      - type: bind
+        source: ./scripts/mylibrary-entrypoint.sh
+        target: /run/mylibrary-entrypoint.sh
+        read_only: true
+        bind: {create_host_path: false}
+
+networks:
+  library_access:
+    external: true
+    name: mylibrary-read_access
