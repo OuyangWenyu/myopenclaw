@@ -24,6 +24,12 @@ def host(tmp_path, monkeypatch):
     home = tmp_path.resolve()
     project = home / "myopenclaw"
     project.mkdir()
+    # These tests exercise path validation but must not depend on a Docker install.
+    binary = home / "bin/docker"
+    binary.parent.mkdir()
+    binary.write_text("#!/bin/sh\nexit 99\n")
+    binary.chmod(0o700)
+    monkeypatch.setenv("PATH", str(binary.parent) + os.pathsep + os.environ["PATH"])
     source = home / "code/mylibrary"
     for name in ("mylibrary-read", "mylibrary-archive"):
         path = source / "integrations/daoyuan" / name
