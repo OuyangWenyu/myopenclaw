@@ -1,0 +1,129 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="1200" height="920" viewBox="0 0 1200 920" font-family="'PingFang SC','Hiragino Sans GB','Microsoft YaHei',sans-serif">
+  <defs>
+    <marker id="arr" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="8" markerHeight="8" orient="auto-start-reverse">
+      <path d="M 0 0 L 10 5 L 0 10 z" fill="#64748b"/>
+    </marker>
+  </defs>
+
+  <rect x="0" y="0" width="1200" height="920" fill="#f8fafc"/>
+  <text x="40" y="44" font-size="26" font-weight="700" fill="#0f172a">为什么 Hermes v0.23 决定「一个 host 只跑一个 gateway」</text>
+  <text x="40" y="72" font-size="13" fill="#475569">旧模型的 4 个麻烦 → 上游的决策（Multiplex-only）→ 收益、代价与我们的处境</text>
+
+  <!-- LEFT: old model problems -->
+  <rect x="40" y="96" width="350" height="450" rx="16" fill="#ffffff" stroke="#cbd5e1"/>
+  <text x="62" y="128" font-size="16" font-weight="700" fill="#0f172a">旧模型（v0.21）的 4 个麻烦</text>
+  <text x="62" y="148" font-size="11" fill="#64748b">一 profile 一 gateway：进程多、共享资源多</text>
+
+  <rect x="58" y="164" width="314" height="86" rx="10" fill="#fef2f2" stroke="#fecaca"/>
+  <text x="74" y="187" font-size="12.5" font-weight="700" fill="#991b1b">① 同一个 bot token 被多个进程抢连</text>
+  <text x="74" y="207" font-size="11" fill="#7f1d1d">飞书 / Discord 的一个 token 只能有</text>
+  <text x="74" y="223" font-size="11" fill="#7f1d1d">一个长连接轮询者；谁抢到谁回消息，</text>
+  <text x="74" y="239" font-size="11" fill="#7f1d1d">另一个 adapter 被停用或崩溃</text>
+
+  <rect x="58" y="260" width="314" height="86" rx="10" fill="#fef2f2" stroke="#fecaca"/>
+  <text x="74" y="283" font-size="12.5" font-weight="700" fill="#991b1b">② 共享状态被多个写入者踩</text>
+  <text x="74" y="303" font-size="11" fill="#7f1d1d">gateway_state.json、profile 锁、会话库、</text>
+  <text x="74" y="319" font-size="11" fill="#7f1d1d">8642 端口、控制 socket —— 互相覆盖、</text>
+  <text x="74" y="335" font-size="11" fill="#7f1d1d">抢锁（我们这次：Cannot reserve gateway profiles）</text>
+
+  <rect x="58" y="356" width="314" height="86" rx="10" fill="#fef2f2" stroke="#fecaca"/>
+  <text x="74" y="379" font-size="12.5" font-weight="700" fill="#991b1b">③ cron 被重复触发</text>
+  <text x="74" y="399" font-size="11" fill="#7f1d1d">每个 gateway 进程都带 ticker，</text>
+  <text x="74" y="415" font-size="11" fill="#7f1d1d">同一任务可能跑多遍、互相打架</text>
+  <text x="74" y="431" font-size="11" fill="#7f1d1d">（有副作用的任务尤其危险）</text>
+
+  <rect x="58" y="452" width="314" height="80" rx="10" fill="#fef2f2" stroke="#fecaca"/>
+  <text x="74" y="475" font-size="12.5" font-weight="700" fill="#991b1b">④ 运维要管 N 份服务</text>
+  <text x="74" y="495" font-size="11" fill="#7f1d1d">每个 profile 一个 systemd / launchd / s6 unit，</text>
+  <text x="74" y="511" font-size="11" fill="#7f1d1d">装、启、停、升级、看状态都 ×N</text>
+
+  <!-- arrow -->
+  <line x1="392" y1="340" x2="418" y2="340" stroke="#64748b" stroke-width="3" marker-end="url(#arr)"/>
+
+  <!-- CENTER: decision -->
+  <rect x="420" y="170" width="340" height="330" rx="16" fill="#ffedd5" stroke="#fdba74" stroke-width="1.5"/>
+  <text x="590" y="202" font-size="17" font-weight="700" text-anchor="middle" fill="#7c2d12">决策：Multiplex-only</text>
+  <text x="590" y="222" font-size="11" text-anchor="middle" fill="#b45309">上游注释原文：“Teknium ruling”</text>
+  <line x1="446" y1="234" x2="734" y2="234" stroke="#fdba74"/>
+  <text x="446" y="260" font-size="12" fill="#7c2d12">• 一台 host 只跑 <tspan font-weight="700">1 个 gateway 进程</tspan></text>
+  <text x="446" y="284" font-size="12" fill="#7c2d12">• 所有 profile 由它统一接入、路由、调度</text>
+  <text x="446" y="308" font-size="12" fill="#7c2d12">• 隔离从「进程级」改成「profile 级」：</text>
+  <text x="462" y="326" font-size="11" fill="#9a3412">各自 .env / config.yaml / state.db / 记忆</text>
+  <text x="446" y="352" font-size="12" fill="#7c2d12">• <tspan font-weight="700">multiplex_profiles: false 已退休</tspan></text>
+  <text x="462" y="369" font-size="11" fill="#9a3412">写 false 也会被解释/改写成 true</text>
+  <text x="446" y="395" font-size="12" fill="#7c2d12">• 只留临时垫片：<tspan font-weight="700">gateway.standalone: true</tspan></text>
+  <text x="462" y="412" font-size="11" fill="#9a3412">profile 级 opt-out，标着 temporary</text>
+  <text x="446" y="440" font-size="12" fill="#7c2d12">• 唯一支持路径：<tspan font-weight="700">hermes gateway migrate --multiplex</tspan></text>
+  <text x="446" y="462" font-size="11" fill="#9a3412">hermes update 后自动迁移（maybe_auto_migrate_after_update）</text>
+  <text x="446" y="484" font-size="11" fill="#9a3412">回滚也只回到“一个 default 网关”，不再恢复多进程</text>
+
+  <!-- RIGHT: benefits -->
+  <rect x="790" y="96" width="370" height="450" rx="16" fill="#ffffff" stroke="#cbd5e1"/>
+  <text x="812" y="128" font-size="16" font-weight="700" fill="#0f172a">换来什么（收益）</text>
+
+  <circle cx="826" cy="164" r="10" fill="#16a34a"/>
+  <text x="826" y="168.5" font-size="12" font-weight="700" text-anchor="middle" fill="#ffffff">1</text>
+  <text x="846" y="160" font-size="12" font-weight="700" fill="#14532d">每个 bot token 只有一个连接者</text>
+  <text x="846" y="178" font-size="10.5" fill="#166534">不再互相抢；谁的 bot 回谁的消息，路由清晰</text>
+
+  <circle cx="826" cy="222" r="10" fill="#16a34a"/>
+  <text x="826" y="226.5" font-size="12" font-weight="700" text-anchor="middle" fill="#ffffff">2</text>
+  <text x="846" y="218" font-size="12" font-weight="700" fill="#14532d">状态 / 端口 / 锁只有一个写入者</text>
+  <text x="846" y="236" font-size="10.5" fill="#166534">gateway_state.json、8642、会话库不再被多进程踩</text>
+
+  <circle cx="826" cy="280" r="10" fill="#16a34a"/>
+  <text x="826" y="284.5" font-size="12" font-weight="700" text-anchor="middle" fill="#ffffff">3</text>
+  <text x="846" y="276" font-size="12" font-weight="700" fill="#14532d">cron 统一 tick 所有 profile</text>
+  <text x="846" y="294" font-size="10.5" fill="#166534">一个 scheduler 管全部，不再重复触发</text>
+
+  <circle cx="826" cy="338" r="10" fill="#16a34a"/>
+  <text x="826" y="342.5" font-size="12" font-weight="700" text-anchor="middle" fill="#ffffff">4</text>
+  <text x="846" y="334" font-size="12" font-weight="700" fill="#14532d">新增 profile 自动被接管</text>
+  <text x="846" y="352" font-size="10.5" fill="#166534">根网关每 30 秒重扫 profiles/，不用起新进程</text>
+
+  <circle cx="826" cy="396" r="10" fill="#16a34a"/>
+  <text x="826" y="400.5" font-size="12" font-weight="700" text-anchor="middle" fill="#ffffff">5</text>
+  <text x="846" y="392" font-size="12" font-weight="700" fill="#14532d">运维和升级只面对 1 个 gateway</text>
+  <text x="846" y="410" font-size="10.5" fill="#166534">dashboard / kanban / update 都只需认这一个对象</text>
+
+  <circle cx="826" cy="454" r="10" fill="#16a34a"/>
+  <text x="826" y="458.5" font-size="12" font-weight="700" text-anchor="middle" fill="#ffffff">6</text>
+  <text x="846" y="450" font-size="12" font-weight="700" fill="#14532d">升级自动收敛</text>
+  <text x="846" y="468" font-size="10.5" fill="#166534">多 gateway 的旧 host 会被 update 钩子自动折叠成一个</text>
+
+  <!-- BOTTOM: costs & our situation -->
+  <rect x="40" y="566" width="1120" height="310" rx="16" fill="#ffffff" stroke="#cbd5e1"/>
+  <text x="64" y="598" font-size="16" font-weight="700" fill="#0f172a">代价：上游的「host」假设 vs 我们的拓扑</text>
+
+  <rect x="64" y="614" width="340" height="196" rx="12" fill="#eff6ff" stroke="#bfdbfe"/>
+  <text x="82" y="640" font-size="13" font-weight="700" fill="#1e3a8a">上游的假设</text>
+  <text x="82" y="664" font-size="11.5" fill="#1e40af">一台 host  =  一个 HERMES_HOME</text>
+  <text x="82" y="684" font-size="11.5" fill="#1e40af">          =  一个 gateway 进程</text>
+  <text x="82" y="708" font-size="11" fill="#3b82f6">→ 在这个前提下，multiplex 很自然、</text>
+  <text x="82" y="725" font-size="11" fill="#3b82f6">   也确实是更干净的设计</text>
+  <text x="82" y="752" font-size="11" fill="#1e40af">隔离靠 profile 级 secret scope：</text>
+  <text x="82" y="769" font-size="11" fill="#1e40af">非 default 读 key 只认自己的 .env</text>
+  <text x="82" y="792" font-size="10.5" fill="#60a5fa">（道元缺 DASHSCOPE_API_KEY 的来历）</text>
+
+  <rect x="426" y="614" width="360" height="196" rx="12" fill="#fff7ed" stroke="#fed7aa"/>
+  <text x="444" y="640" font-size="13" font-weight="700" fill="#9a3412">我们的私人订制四容器 — 撞车点</text>
+  <text x="444" y="664" font-size="11.5" fill="#7c2d12">hermes / coder / finance / daoyuan</text>
+  <text x="444" y="684" font-size="11.5" fill="#7c2d12">4 个容器共享同一个 ~/.hermes</text>
+  <text x="444" y="704" font-size="11.5" fill="#7c2d12">每个容器原本只跑自己 profile 的 gateway</text>
+  <text x="444" y="724" font-size="11.5" fill="#9a3412">= 把一个 host 切成 4 个进程层</text>
+  <text x="444" y="746" font-size="11.5" fill="#9a3412">→ 撞上「一 host 一 gateway」的默认：</text>
+  <text x="444" y="763" font-size="11.5" fill="#9a3412">   hermes 容器 default 网关接管了全部 4 个</text>
+  <text x="444" y="780" font-size="11.5" fill="#9a3412">   另外 3 个容器抢 profile 锁 → 崩溃循环</text>
+  <text x="444" y="797" font-size="11.5" fill="#9a3412">   + 隔离清扫 30s 探测竞态没杀掉重复网关</text>
+
+  <rect x="808" y="614" width="332" height="196" rx="12" fill="#ecfdf5" stroke="#86efac"/>
+  <text x="826" y="640" font-size="13" font-weight="700" fill="#166534">扫码池 — 跟新模型同构，没事</text>
+  <text x="826" y="664" font-size="11.5" fill="#14532d">hermes-pool-local：一个 owner 一个容器</text>
+  <text x="826" y="684" font-size="11.5" fill="#14532d">HERMES_HOME = ~/.hermes-agents/local</text>
+  <text x="826" y="702" font-size="11.5" fill="#14532d">（独立目录，不与 ~/.hermes 冲突）</text>
+  <text x="826" y="724" font-size="11.5" fill="#14532d">HERMES_POOL=1 → 跳过隔离清扫</text>
+  <text x="826" y="744" font-size="11.5" fill="#14532d">根网关 multiplex 池内 81579d1e、e4a1b78c</text>
+  <text x="826" y="764" font-size="11.5" fill="#166534">→ 本来就是按新模型写的</text>
+  <text x="826" y="786" font-size="11.5" fill="#166534">重启后两个飞书都 connected</text>
+  <text x="826" y="803" font-size="10.5" fill="#16a34a">结论：两套 agent 不互相冲突，是旧拓扑没适配</text>
+</svg>
