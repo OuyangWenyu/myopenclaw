@@ -930,7 +930,38 @@ _hermes_started_before="$(docker inspect hermes --format '{{.State.StartedAt}}' 
 _coder_started_before="$(docker inspect hermes-coder --format '{{.State.StartedAt}}' 2>/dev/null || true)"
 _daoyuan_started_before="$(docker inspect hermes-daoyuan --format '{{.State.StartedAt}}' 2>/dev/null || true)"
 
-docker compose up -d ${BUILD_FLAG}
+# MyLibrary owns its own Compose projects. Only attach the gateway after a
+# successful preflight. Keep the original path when disabled or unavailable.
+_mylibrary_ready=false
+_mylibrary_busy=false
+source "${SCRIPT_DIR}/lib/mylibrary-stack.sh"
+if mylibrary_stack_requested && mylibrary_stack_open; then
+  if _ml_stamp="$("${_ml_python}" "${SCRIPT_DIR}/mylibrary.py" prepare --stack-fd 9 ${BUILD_FLAG})"; then
+    if [[ "${_ml_stamp}" =~ ^([0-9a-f]{64})[[:space:]](mylibrary-read-[a-f0-9]{24}_access)$ ]]; then
+      if MYLIBRARY_CLIENT_STAMP="${BASH_REMATCH[1]}" MYLIBRARY_ACCESS_NETWORK="${BASH_REMATCH[2]}" \
+          docker compose -f docker-compose.yml -f docker-compose.mylibrary.yml up -d ${BUILD_FLAG}; then
+        _mylibrary_ready=true
+        echo "📚 已为道元接入 MyLibrary"
+      else
+        echo "⚠️  MyLibrary 挂载失败，继续启动基础服务"
+      fi
+    fi
+  else
+    case "$?" in
+      4) echo "MyLibrary 正在执行另一项启停操作，请稍后重试" >&2; exit 1 ;;
+      3)
+        _mylibrary_busy=true
+        echo "⚠️  MyLibrary 忙，暂缓重建容器。任务完成后请重跑启动脚本以应用配置。"
+        docker compose up -d --no-recreate
+        _mylibrary_ready=true
+        ;;
+      *) echo "⚠️  MyLibrary 未就绪，继续启动基础服务。请检查 python3 scripts/mylibrary.py status" ;;
+    esac
+  fi
+fi
+if [[ "${_mylibrary_ready}" != true ]]; then
+  docker compose up -d ${BUILD_FLAG}
+fi
 echo "✅ 服务已启动"
 
 if [[ "${_tianyi_key_changed}" == "true" ]]; then
@@ -944,7 +975,9 @@ fi
 
 if [[ "${_hermes_auth_changed}" == "true" ]]; then
   echo "🔄 Hermes repo-scanner auth 已变更，重启 hermes 服务使其生效..."
-  if docker compose restart hermes hermes-coder >/dev/null 2>&1; then
+  if [[ "${_mylibrary_busy}" == true ]]; then
+    echo "   ⚠️  MyLibrary 忙，暂缓重启 hermes"
+  elif docker compose restart hermes hermes-coder >/dev/null 2>&1; then
     echo "   ✅ 已重启"
   else
     echo "   ⚠️  重启失败，请手动: docker compose restart hermes hermes-coder"
@@ -969,14 +1002,14 @@ restart_hermes_for_mcp() {
     echo "   ⚠️  ${container} 重启失败，请手动执行: docker compose restart ${container}"
   fi
 }
-if [[ "${_hermes_auth_changed}" != "true" ]]; then
+if [[ "${_hermes_auth_changed}" != "true" && "${_mylibrary_busy}" != true ]]; then
   restart_hermes_for_mcp hermes "${DEFAULT_MCP_STATUS}" "${_hermes_started_before}" "爱玛士"
   restart_hermes_for_mcp hermes "${CODER_MCP_STATUS}" "${_hermes_started_before}" "爱码士"
 fi
 
 # 道元的 cron.wrap_response 是投递时读取的 profile 配置；容器没在本次 up 中重建时
 # 重启一次以确保重新加载（与上面 MCP 配置同一套路）。
-if [[ "${_hermes_auth_changed}" != "true" && "${DAOYUAN_CRON_STATUS}" == written* ]]; then
+if [[ "${_mylibrary_busy}" != true && "${_hermes_auth_changed}" != "true" && "${DAOYUAN_CRON_STATUS}" == written* ]]; then
   _hermes_started_after="$(docker inspect hermes --format '{{.State.StartedAt}}' 2>/dev/null || true)"
   if [[ "${_hermes_started_before}" != "${_hermes_started_after}" ]]; then
     echo "   ℹ️  hermes 已在本次 up 中创建/重建，cron 配置随启动生效"
@@ -998,10 +1031,13 @@ fi
 if [[ "${PQ_SKILL_CHANGED}" == "true" ]]; then
   _daoyuan_pq_changed=true
 fi
-if [[ "${_hermes_auth_changed}" != "true" && "${_daoyuan_pq_changed}" == "true" ]]; then
+if [[ "${_mylibrary_busy}" != true && "${_hermes_auth_changed}" != "true" && "${_daoyuan_pq_changed}" == "true" ]]; then
   restart_hermes_for_mcp hermes "written:paper-queue" \
     "${_hermes_started_before}" "道元"
 fi
+
+# This covers all gateway restart hooks as well as the initial Compose up.
+exec 9>&-
 
 # mcp.servers / plugins.load 的配置变更不会热加载，必须重启网关才生效
 # （实测日志：config change requires gateway restart (plugins.load)）。
