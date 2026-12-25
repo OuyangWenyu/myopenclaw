@@ -291,6 +291,107 @@ def _insert_or_update(text: str, target: McpTarget) -> tuple[str, str]:
     return "".join(lines), written
 
 
+_SERVER_NAME_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9_.-]{0,63}$")
+
+
+def _insert_or_update_block(
+    text: str, server_name: str, managed_by: str, block_lines: list[str]
+) -> tuple[str, str]:
+    """Write an arbitrary managed block with the same layout rules as ``ensure``."""
+    lines = text.splitlines(keepends=True)
+    section = _find_section(lines)
+    block = [f"{line.rstrip(chr(10))}\n" for line in block_lines]
+    written = f"written:{server_name}"
+
+    if section is None:
+        for index, line in enumerate(lines):
+            if _MCP_INLINE_EMPTY.match(line.rstrip("\n")):
+                lines[index] = "mcp_servers:\n"
+                lines[index + 1 : index + 1] = block
+                return "".join(lines), written
+
+        if text and not text.endswith("\n"):
+            text += "\n"
+        if text and not text.endswith("\n\n"):
+            text += "\n"
+        appended = "mcp_servers:\n" + "\n".join(block_lines) + "\n"
+        return text + appended, written
+
+    header, end = section
+    span = _entry_span(lines, header, end, server_name)
+    if span is not None:
+        start, stop = span
+        if not _block_is_managed(lines, start, stop, managed_by):
+            return text, "conflict:unmanaged"
+        if lines[start:stop] == block:
+            return text, f"unchanged:{server_name}"
+        lines[start:stop] = block
+        return "".join(lines), written
+
+    lines[header + 1 : header + 1] = block
+    return "".join(lines), written
+
+
+def ensure_managed_block(
+    text: str, server_name: str, managed_by: str, block_lines: list[str]
+) -> tuple[str, str]:
+    """Write or update one managed ``mcp_servers`` block with caller content.
+
+    This is the generic form of :func:`ensure`: the block lines come from the
+    caller (for example the external-MCP runtime) and the entry is always
+    enabled. An existing entry without ``managed_by`` is left untouched and
+    reported as ``conflict:unmanaged``.
+
+    Args:
+        text: Full ``config.yaml`` contents.
+        server_name: Direct child key under ``mcp_servers``.
+        managed_by: Value of the ``managed_by`` marker required to overwrite.
+        block_lines: Block lines without trailing newlines, starting with the
+            two-space indented entry header.
+
+    Returns:
+        ``(new_text, status)`` with the same status vocabulary as
+        :func:`ensure`: ``written:<name>``, ``unchanged:<name>``,
+        ``conflict:unmanaged``, ``invalid:yaml``, ``unsupported:*``.
+    """
+    if not _SERVER_NAME_RE.fullmatch(server_name):
+        return text, "unsupported:server-name"
+    if not managed_by:
+        return text, "unsupported:managed-by"
+    if not block_lines or block_lines[0] != f"  {server_name}:":
+        return text, "unsupported:block-header"
+    if any("\n" in line or "\r" in line for line in block_lines):
+        return text, "unsupported:block-lines"
+    if not any(
+        line.strip() == f"managed_by: {managed_by}" for line in block_lines
+    ):
+        return text, "unsupported:managed-marker"
+
+    state = _yaml_state(text)
+    if state in {"invalid", "not-mapping", "mcp-kind"}:
+        return text, f"{'unsupported' if state == 'mcp-kind' else 'invalid'}:yaml"
+
+    layout = _layout_error(text)
+    if layout is not None:
+        return text, layout
+
+    before_children = _direct_children(text)
+    new_text, status = _insert_or_update_block(
+        text, server_name, managed_by, block_lines
+    )
+
+    if new_text != text:
+        after = _yaml_state(new_text)
+        if after in {"invalid", "not-mapping", "mcp-kind"}:
+            return text, "invalid:yaml"
+        after_children = _direct_children(new_text)
+        if not before_children <= after_children:
+            return text, "unsupported:sibling-loss"
+        if server_name not in after_children:
+            return text, f"unsupported:{server_name}-not-direct"
+    return new_text, status
+
+
 def ensure(text: str, target: McpTarget, *, enabled: bool) -> tuple[str, str]:
     """Return ``(new_text, status)`` for one managed entry.
 
