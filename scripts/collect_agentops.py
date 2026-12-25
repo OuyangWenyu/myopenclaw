@@ -513,19 +513,42 @@ def check_disk_usage(threshold_percent=DISK_THRESHOLD_PERCENT):
 # =============================================================
 
 
-def probe_uptime_kuma_db(path: Path | None = None, timeout: int = 15) -> list[dict]:
-    """Return a signal if kuma.db is missing a valid SQLite header/schema."""
+def probe_uptime_kuma_db(path: Path | None = None, timeout: int = 30) -> list[dict]:
+    """Return a signal if kuma.db is missing a valid SQLite header/schema.
+
+    The live kuma.db is a WAL database on a Docker Desktop virtiofs bind mount.
+    Opening it from a host sqlite3 process (another VM) can corrupt it
+    (2026-12-23: restore → host quick_check → 8 分钟后 SQLITE_CORRUPT)，所以
+    默认路径改为在 uptime-kuma 容器内跑 quick_check。显式路径（测试/快照文件）
+    是静态文件，继续用宿主 sqlite3。
+    """
     db = Path(path) if path is not None else UPTIME_KUMA_DB
     if not db.exists():
         return []
 
+    if path is None:
+        # 容器没在跑就没有活的 WAL 读者；容器状态由其他信号覆盖，别误报成库损坏。
+        try:
+            inspect = subprocess.run(
+                ["docker", "inspect", "-f", "{{.State.Running}}", "uptime-kuma"],
+                capture_output=True,
+                text=True,
+                timeout=5,
+            )
+        except (OSError, subprocess.TimeoutExpired):
+            return []
+        if inspect.returncode != 0 or inspect.stdout.strip() != "true":
+            return []
+        cmd = [
+            "docker", "exec", "uptime-kuma",
+            "sqlite3", "-cmd", ".timeout 5000",
+            "/app/data/kuma.db", "PRAGMA quick_check;",
+        ]
+    else:
+        cmd = ["sqlite3", "-cmd", ".timeout 5000", str(db), "PRAGMA quick_check;"]
+
     try:
-        result = subprocess.run(
-            ["sqlite3", "-cmd", ".timeout 5000", str(db), "PRAGMA quick_check;"],
-            capture_output=True,
-            text=True,
-            timeout=timeout,
-        )
+        result = subprocess.run(cmd, capture_output=True, text=True, timeout=timeout)
     except (OSError, subprocess.TimeoutExpired) as exc:
         detail = f"无法检查: {exc}"
     else:

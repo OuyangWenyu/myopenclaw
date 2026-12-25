@@ -13,6 +13,12 @@
 
 # ── 运行时数据（在宿主机 ~/.hermes、~/.openclaw、~/.claude、~/.cc-connect，不在本仓库）──
 
+# ── 本机抢救副本（带日期的恢复目录，含个人数据，不入库）──
+.rescue-*/
+
+# ── 本机 Uptime Kuma 检查副本（SQLite 及 -wal/-shm，不入库）──
+kuma_chk.db*
+
 # ── Code intelligence index (auto-generated) ─────────────────────
 .codegraph/
 

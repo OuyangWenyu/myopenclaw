@@ -6,8 +6,10 @@
 # 选择使用的云盘提供商: google_drive | onedrive | custom
 CLOUD_PROVIDER=google_drive
 
-# Google Drive 本地同步根目录（macOS 默认路径）
-GOOGLE_DRIVE_PATH="${HOME}/Google Drive/我的云端硬盘"
+# Google Drive 本地同步根目录（macOS File Provider 路径）
+# 新版 Drive for desktop 把云端硬盘挂载在 ~/Library/CloudStorage/ 下。
+# 把 <your-email> 换成你的 Google 账号邮箱；旧版 ~/Google Drive 已失效。
+GOOGLE_DRIVE_PATH="${HOME}/Library/CloudStorage/GoogleDrive-<your-email>/我的云端硬盘"
 
 # OneDrive 本地同步根目录（macOS 默认路径）
 ONEDRIVE_PATH="${HOME}/OneDrive"
