@@ -36,6 +36,8 @@ from pathlib import Path
 
 SKILL_DIR = Path(__file__).resolve().parent.parent
 ALLOWLIST_PATH = SKILL_DIR / "scripts" / "repos.json"
+# Production daoyuan home; trailing slashes are stripped before comparison.
+DAOYUAN_HERMES_HOME = "/opt/data/profiles/daoyuan"
 
 DUP_THRESHOLD = 0.72
 MAX_TITLE_CHARS = 120
@@ -128,9 +130,7 @@ def resolve_target(
         candidates = filtered
     # Mirrors (same repo name, different owner/platform) prefer GitHub: it is the
     # upstream for aisecretary / myopenclaw / hydroutils / torchhydro.
-    chosen = next(
-        (e for e in candidates if e["platform"] == "github"), candidates[0]
-    )
+    chosen = next((e for e in candidates if e["platform"] == "github"), candidates[0])
     same_platform = [e for e in candidates if e["platform"] == chosen["platform"]]
     if len(same_platform) > 1:
         raise Refusal(
@@ -228,12 +228,29 @@ def require_tools(platform: str) -> None:
 def list_issues(platform: str, repo: str, limit: int = RECENT_ISSUES) -> list[dict]:
     if platform == "github":
         cmd = [
-            "gh", "issue", "list", "--repo", repo, "--state", "all",
-            "--limit", str(limit), "--json", "number,title,url,state",
+            "gh",
+            "issue",
+            "list",
+            "--repo",
+            repo,
+            "--state",
+            "all",
+            "--limit",
+            str(limit),
+            "--json",
+            "number,title,url,state",
         ]
     else:
         cmd = [
-            "gc", "issue", "list", "-R", repo, "-s", "all", "-L", str(limit),
+            "gc",
+            "issue",
+            "list",
+            "-R",
+            repo,
+            "-s",
+            "all",
+            "-L",
+            str(limit),
             "--json",
         ]
     raw = run(cmd)
@@ -268,18 +285,30 @@ def find_duplicates(
     return scored[:3]
 
 
-def create_issue(
-    platform: str, repo: str, title: str, body_path: Path
-) -> str:
+def create_issue(platform: str, repo: str, title: str, body_path: Path) -> str:
     if platform == "github":
         cmd = [
-            "gh", "issue", "create", "--repo", repo, "--title", title,
-            "--body-file", str(body_path),
+            "gh",
+            "issue",
+            "create",
+            "--repo",
+            repo,
+            "--title",
+            title,
+            "--body-file",
+            str(body_path),
         ]
     else:
         cmd = [
-            "gc", "issue", "create", "-R", repo, "-t", title,
-            "-F", str(body_path),
+            "gc",
+            "issue",
+            "create",
+            "-R",
+            repo,
+            "-t",
+            title,
+            "-F",
+            str(body_path),
         ]
     return run(cmd)
 
@@ -303,8 +332,14 @@ def find_number_by_title(platform: str, repo: str, title: str) -> str | None:
 def view_issue(platform: str, repo: str, number: str) -> dict:
     if platform == "github":
         cmd = [
-            "gh", "issue", "view", number, "--repo", repo,
-            "--json", "number,url,state,title",
+            "gh",
+            "issue",
+            "view",
+            number,
+            "--repo",
+            repo,
+            "--json",
+            "number,url,state,title",
         ]
     else:
         cmd = ["gc", "issue", "view", number, "-R", repo, "--json"]
@@ -329,12 +364,14 @@ def build_parser() -> argparse.ArgumentParser:
     parser.add_argument("--title", help=f"issue title, <= {MAX_TITLE_CHARS} chars")
     parser.add_argument("--body-file", help="path to the issue body (markdown)")
     parser.add_argument(
-        "--platform", choices=("github", "gitcode"),
+        "--platform",
+        choices=("github", "gitcode"),
         help="pin the platform; bare mirror names default to GitHub",
     )
     parser.add_argument("--dry-run", action="store_true", help="check, do not create")
     parser.add_argument(
-        "--force", action="store_true",
+        "--force",
+        action="store_true",
         help="create despite a near-duplicate title (never bypasses the allowlist)",
     )
     parser.add_argument(
@@ -343,7 +380,30 @@ def build_parser() -> argparse.ArgumentParser:
     return parser
 
 
+def daoyuan_home_refusal() -> str | None:
+    """Return a refusal reason when HERMES_HOME is set and is not daoyuan.
+
+    Unset or empty HERMES_HOME skips the gate so host-side tests keep working.
+    A set value is accepted only after stripping a trailing slash and matching
+    the production daoyuan home.
+
+    Returns:
+        Refusal text when the caller must be blocked, otherwise None.
+    """
+    hermes_home = os.environ.get("HERMES_HOME")
+    if not hermes_home:
+        return None
+    if hermes_home.rstrip("/") == DAOYUAN_HERMES_HOME:
+        return None
+    return "仅限道元使用 repo-issue-intake"
+
+
 def main(argv: list[str] | None = None) -> int:
+    refusal = daoyuan_home_refusal()
+    if refusal is not None:
+        print(f"REFUSED: {refusal}", file=sys.stderr)
+        return 1
+
     args = build_parser().parse_args(argv)
     try:
         allowlist = load_allowlist()
@@ -385,8 +445,7 @@ def main(argv: list[str] | None = None) -> int:
         print(f"TARGET={platform} {repo}")
         if mirrors:
             print(
-                "MIRROR="
-                + ", ".join(f"{m['platform']} {m['repo']}" for m in mirrors)
+                "MIRROR=" + ", ".join(f"{m['platform']} {m['repo']}" for m in mirrors)
             )
             if platform == "gitcode" and any(
                 m["platform"] == "github" for m in mirrors

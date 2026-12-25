@@ -42,7 +42,7 @@ uv sync --group docs && uv run mkdocs build --strict
 
 # 部署面冒烟（本机栈在跑时）
 docker compose ps
-docker compose exec hermes-daoyuan /opt/hermes/.venv/bin/hermes -p daoyuan mcp test dailyinfo
+docker compose exec hermes /opt/hermes/.venv/bin/hermes -p daoyuan mcp test dailyinfo
 ```
 
 ## 发布步骤

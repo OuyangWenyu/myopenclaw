@@ -1,6 +1,6 @@
 # Hermes Skill 机制与接线现状
 
-> 最后更新：2026-10-13（晨间简报日期误判修复已同步回仓库）
+> 最后更新：2026-12-25（道元 skill 挂载同时出现在 hermes 根网关容器）
 
 本页说明 myopenclaw 里 **Hermes skill 是怎么被加载执行的**，以及仓库 `skills/` 与它的关系。一句话版本：**live 执行源是 `~/.hermes/skills` 下的原生副本（agent 自维护）；仓库 `skills/` 是版本源/参考并提供只读挂载——两者当前没有自动同步，「改仓库版 ≠ 改线上行为」。**
 
@@ -15,7 +15,7 @@
 
 - **唯一源码**：`skills/paper-queue/SKILL.md`（旧的 `openclaw/skills/paper-queue/` 已删除；
   未来若恢复 OpenClaw 链路，也复用这一份）
-- `hermes-daoyuan` 挂载 `./skills/paper-queue:/opt/hermes-skills/paper-queue:ro`
+- `hermes` 与 `hermes-daoyuan` 都挂载 `./skills/paper-queue:/opt/hermes-skills/paper-queue:ro`；道元聊天由 `hermes` 根网关执行，兄弟容器只 `sleep infinity`
 - `start.sh` 建 symlink：
   `~/.hermes/profiles/daoyuan/skills/paper-queue` → `/opt/hermes-skills/paper-queue`
 - 与默认 profile 的区别：道元的 skill 目录是 `~/.hermes/profiles/daoyuan/skills/`；
@@ -27,7 +27,7 @@
 
 - **唯一源码**：`skills/repo-issue-intake/`（SKILL.md + `references/repos.md` +
   `references/issue-template.md` + `scripts/{file_issue,refresh_allowlist}.py` + `scripts/repos.json`）
-- `hermes-daoyuan` 挂载 `./skills/repo-issue-intake:/opt/hermes-skills/repo-issue-intake:ro`
+- `hermes` 与 `hermes-daoyuan` 都挂载 `./skills/repo-issue-intake:/opt/hermes-skills/repo-issue-intake:ro`；道元聊天由 `hermes` 根网关执行
 - `start.sh` 建 symlink：
   `~/.hermes/profiles/daoyuan/skills/repo-issue-intake` → `/opt/hermes-skills/repo-issue-intake`
 - 与 paper-queue 的差别：skill 只给流程与仓库定位；**写入门槛在脚本里**

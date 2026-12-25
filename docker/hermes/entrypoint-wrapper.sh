@@ -20,17 +20,24 @@ umask 077
 # 把它的 profile home（{HERMES_HOME}/profiles/<name>/home）加入列表。
 # Hermes 会从 terminal 子进程环境剥离 GH_TOKEN/GITHUB_TOKEN（Tier-1 secrets，
 # env_passthrough 无法放行），因此 gh 认证只能走 hosts.yml 文件通道 —— 链接到这里即授权。
-GH_ENABLED_PROFILE_HOMES="profiles/coder/home"
+GH_ENABLED_PROFILE_HOMES="profiles/coder/home profiles/daoyuan/home"
 
 # 先清除历史遗留的主 home 全局链接（爱玛士/道元/爱码士 finance 终端将不再有 gh 权限）
 rm -rf /opt/data/.config/gh /opt/data/home/.config/gh /root/.config/gh
 
 for rel in $GH_ENABLED_PROFILE_HOMES; do
   profile_home="/opt/data/$rel"
-  [ -d "$profile_home" ] || continue
+  # Create the terminal home when the profile directory exists but home/ does not.
+  # Daoyuan's live volume currently has profiles/daoyuan without home/.config.
+  profile_dir="$(dirname "$profile_home")"
+  if [ ! -d "$profile_dir" ] && [ ! -d "$profile_home" ]; then
+    continue
+  fi
   mkdir -p "$profile_home/.config"
   rm -rf "$profile_home/.config/gh"
   ln -sf /opt/gh-config "$profile_home/.config/gh"
+  # Best-effort ownership: host tests run as a non-hermes user.
+  chown hermes:hermes "$profile_home" "$profile_home/.config" 2>/dev/null || true
   echo "   🔗 gh config → ${profile_home}/.config/gh"
 done
 
@@ -600,6 +607,69 @@ PYEOF
     done
 fi
 
+# ── HERMES_SKIP_INIT: bypass s6-overlay and exec target as hermes user ──
+# Standby / worker containers (coder, daoyuan, finance) set HERMES_SKIP_INIT=1
+# so this wrapper never execs /init. Skipping s6 also skips 02-reconcile-profiles,
+# which would otherwise start a competing multiplex gateway. When the flag is
+# unset, fall through to the normal state / sweep / init handoff below.
+if [ "${HERMES_SKIP_INIT:-0}" = "1" ]; then
+  # Injectable defaults keep host tests off production paths.
+  HERMES_SKIP_INIT_BIN_ROOT="${HERMES_SKIP_INIT_BIN_ROOT:-/usr/local/libexec/hermes-real}"
+  HERMES_SKIP_INIT_HERMES_BIN="${HERMES_SKIP_INIT_HERMES_BIN:-/opt/hermes/.venv/bin/hermes}"
+  # SKIP_INIT never execs s6-overlay /init, so /command is not added to PATH.
+  # Host tests may redirect this fallback; production must keep the absolute path.
+  HERMES_SKIP_INIT_S6_FALLBACK_PATH="${HERMES_SKIP_INIT_S6_FALLBACK_PATH:-/command/s6-setuidgid}"
+  export HOME="${HERMES_DATA_ROOT:-/opt/data}"
+
+  # PATH deny stubs are already written above. Also mask the Phase 1 real
+  # binaries so a restricted profile cannot bypass the wrappers by full path.
+  if [ -n "${HERMES_PROFILE:-}" ]; then
+    mkdir -p "${HERMES_SKIP_INIT_BIN_ROOT}"
+    for _mail_bin in himalaya ortie; do
+      printf '#!/bin/sh\necho "🚫 邮箱访问未授权给此 profile（仅爱玛士可用）" >&2\nexit 126\n' \
+        > "${HERMES_SKIP_INIT_BIN_ROOT}/${_mail_bin}"
+      chmod +x "${HERMES_SKIP_INIT_BIN_ROOT}/${_mail_bin}"
+    done
+  fi
+
+  # Route like main-wrapper.sh: flags must not be passed to `command -v`, PATH
+  # executables run directly, and everything else is a hermes subcommand.
+  if [ "$#" -eq 0 ]; then
+    set -- "${HERMES_SKIP_INIT_HERMES_BIN}"
+  else
+    case "$1" in
+      -*)
+        set -- "${HERMES_SKIP_INIT_HERMES_BIN}" "$@"
+        ;;
+      *)
+        if command -v "$1" >/dev/null 2>&1; then
+          :
+        else
+          set -- "${HERMES_SKIP_INIT_HERMES_BIN}" "$@"
+        fi
+        ;;
+    esac
+  fi
+
+  # Resolve the privilege-drop helper. An explicit override wins so host tests
+  # can inject a fake. Otherwise prefer the PATH helper, then the s6-overlay
+  # absolute path. A missing helper must fail closed; the target must not run
+  # as the current user.
+  _skip_init_s6_helper=""
+  if [ -n "${HERMES_SKIP_INIT_S6_SETUIDGID:-}" ]; then
+    _skip_init_s6_helper="${HERMES_SKIP_INIT_S6_SETUIDGID}"
+  elif command -v s6-setuidgid >/dev/null 2>&1; then
+    _skip_init_s6_helper="$(command -v s6-setuidgid)"
+  elif [ -x "${HERMES_SKIP_INIT_S6_FALLBACK_PATH}" ]; then
+    _skip_init_s6_helper="${HERMES_SKIP_INIT_S6_FALLBACK_PATH}"
+  else
+    echo "entrypoint-wrapper: no executable s6-setuidgid helper on PATH or at ${HERMES_SKIP_INIT_S6_FALLBACK_PATH}" >&2
+    exit 127
+  fi
+
+  exec "${_skip_init_s6_helper}" hermes "$@"
+fi
+
 # ── Ensure profile auto-starts after container restart ──────────
 # v0.18.2 multi-profile reconciliation reads desired_state from per-profile
 # gateway_state.json. Multiple containers share $HERMES_HOME; when one gateway
@@ -611,6 +681,10 @@ fi
 # from other profiles so they don't auto-start here (each container only owns
 # one profile). Deleting the state file doesn't affect already-running gateways
 # in other containers — reconcile only matters at boot time.
+#
+# HERMES_SKIP_INIT=1: this block is also executed in isolation by tests, so it
+# must no-op even though the early-exit path above never reaches here.
+if [ "${HERMES_SKIP_INIT:-0}" != "1" ]; then
 HERMES_HOME="${HERMES_HOME:-/opt/data}"
 PROFILE="${HERMES_PROFILE:-default}"
 
@@ -655,6 +729,17 @@ if [ "${HERMES_POOL:-0}" = "1" ]; then
         done
     fi
     ensure_desired_running "${STATE_FILE}"
+elif [ "${HERMES_MULTIPLEX_OWNER:-0}" = "1" ]; then
+    # Multiplex owner hosts the single root gateway for every SOUL.md profile.
+    # Keep sibling gateway_state.json files and fill in any that are missing.
+    # Do not delete the root state file solely because PROFILE is not default.
+    if [ -d "${HERMES_HOME}/profiles" ]; then
+        for pdir in "${HERMES_HOME}/profiles"/*/; do
+            [ -f "${pdir%/}/SOUL.md" ] || continue
+            ensure_desired_running "${pdir}gateway_state.json"
+        done
+    fi
+    ensure_desired_running "${STATE_FILE}"
 else
     ensure_desired_running "${STATE_FILE}"
 
@@ -673,6 +758,7 @@ else
     if [ "${PROFILE}" != "default" ]; then
         rm -f "${HERMES_HOME}/gateway_state.json"
     fi
+fi
 fi
 
 # ── Profile-scoped gateway isolation（2026-10-12 加固）──────────
@@ -701,11 +787,20 @@ GW_SVC_ROOT="${GW_SVC_ROOT:-}"
 GW_SWEEP_PASSES="${GW_SWEEP_PASSES:-8}"
 GW_SWEEP_INTERVAL="${GW_SWEEP_INTERVAL:-20}"
 GW_SWEEP_WAIT="${GW_SWEEP_WAIT:-900}"
-if [ "${HERMES_POOL:-0}" = "1" ]; then
+if [ "${HERMES_SKIP_INIT:-0}" = "1" ]; then
+  # Isolated test runs execute this block without the early-exit path.
+  # Standby containers must not call s6-svc at all.
+  :
+elif [ "${HERMES_POOL:-0}" = "1" ]; then
   # 池模式：本容器由根网关 multiplex 服务 profiles/ 下全部 profile，
   # 「只留本 profile」的清扫会杀掉兄弟 profile 的槽位（并把它们留在 down），
   # 与池拓扑正相反 —— 整段跳过，槽位交给 container_boot fold。
   echo "   🧭 池模式：跳过 gateway 隔离清扫（根网关服务 profiles/ 下全部 profile）"
+elif [ "${HERMES_MULTIPLEX_OWNER:-0}" = "1" ]; then
+  # The multiplex root gateway serves every profile. A single-profile
+  # isolation sweep would disable sibling slots, so skip it entirely.
+  # The final exec /init handoff below still runs.
+  :
 elif [ -x "${S6_SVC}" ]; then
   (
     S6_SVSTAT="${S6_SVC%/*}/s6-svstat"

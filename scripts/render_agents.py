@@ -352,9 +352,9 @@ def _selected_bundles(service: str, agent: dict, bundles: dict) -> list[str]:
 def _derived_env(service: str, agent: dict) -> list[tuple[str, str]]:
     """Keys implied by ``profile`` and ``feishu_env_prefix``.
 
-    ``profile`` also selects the ``--profile`` flag in the command. The Feishu
-    prefix is the env-var stem: ``CODER_FEISHU`` becomes
-    ``FEISHU_APP_ID=${CODER_FEISHU_APP_ID:-}``.
+    ``profile`` selects ``HERMES_PROFILE`` and, for gateway commands, the
+    ``--profile`` flag. The Feishu prefix is the env-var stem: ``CODER_FEISHU``
+    becomes ``FEISHU_APP_ID=${CODER_FEISHU_APP_ID:-}``.
     """
     derived: list[tuple[str, str]] = []
     profile = agent.get("profile")
@@ -442,7 +442,9 @@ def render_service(base: dict, agent: dict) -> str:
     lines.append(f"    restart: {defaults['restart']}")
 
     command = agent.get("command", "gateway run")
-    if agent.get("profile"):
+    # `--profile` is a gateway CLI flag. Standby/worker commands such as
+    # `kanban daemon ...` and `sleep infinity` must render unchanged.
+    if agent.get("profile") and str(command).startswith("gateway"):
         command = f"{command} --profile {agent['profile']}"
     if agent.get("command_extra"):
         command = f"{command} {agent['command_extra']}"

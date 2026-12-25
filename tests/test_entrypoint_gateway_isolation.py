@@ -28,6 +28,12 @@ from pathlib import Path
 REPO_ROOT = Path(__file__).resolve().parent.parent
 WRAPPER = REPO_ROOT / "docker" / "hermes" / "entrypoint-wrapper.sh"
 
+# ── GH symlink block anchors ─────────────────────────────────────────────────
+# Start: the named comment that opens the gh config symlink section.
+GH_SYMLINK_START = "# ── gh config symlink — 仅显式授权的 profile 终端 home ──────────"
+# End: beginning of the hosts.yml sync section (exclusive).
+GH_HOSTS_SYNC_START = "# ── gh hosts.yml 自动同步"
+
 START_ANCHOR = "# ── Profile-scoped gateway isolation"
 END_ANCHOR = "# Hand off to s6-overlay init"
 
@@ -45,8 +51,7 @@ def _extract_block() -> str:
 def _write_fakes(bin_dir: Path) -> None:
     """假 s6-svc / s6-svstat；`<svc_dir>/state.up` 存在 = 服务在跑。"""
     svc = bin_dir / "s6-svc"
-    svc.write_text(
-        """#!/usr/bin/env bash
+    svc.write_text("""#!/usr/bin/env bash
 flag="$1"; dir="$2"
 echo "s6-svc $flag $(basename "$dir")" >> "${S6_FAKE_LOG}"
 case "$flag" in
@@ -72,16 +77,13 @@ case "$flag" in
     ;;
 esac
 exit 0
-"""
-    )
+""")
     svc.chmod(svc.stat().st_mode | stat.S_IXUSR)
     svstat = bin_dir / "s6-svstat"
-    svstat.write_text(
-        """#!/usr/bin/env bash
+    svstat.write_text("""#!/usr/bin/env bash
 dir="$1"
 if [ -f "$dir/state.up" ]; then echo "up (pid 4242) 3 seconds"; else echo "down (exitcode 0) 3 seconds"; fi
-"""
-    )
+""")
     svstat.chmod(svstat.stat().st_mode | stat.S_IXUSR)
 
 
@@ -157,9 +159,9 @@ class TestRestrictedProfileSweep:
         r, log, _, home = _run_block(tmp_path, "daoyuan")
         assert r.returncode == 0, r.stderr
         calls = log.read_text()
-        assert calls.count("s6-svc -k gateway-daoyuan") == 1, (
-            "本容器 gateway 应只重启一次（多轮清扫不重复打断它）"
-        )
+        assert (
+            calls.count("s6-svc -k gateway-daoyuan") == 1
+        ), "本容器 gateway 应只重启一次（多轮清扫不重复打断它）"
         for extra in ("gateway-default", "gateway-coder", "gateway-finance"):
             assert calls.count(f"s6-svc -dk {extra}") >= 3, f"{extra} 未被逐轮压制"
         assert "s6-svc -dk gateway-daoyuan" not in calls
@@ -167,10 +169,14 @@ class TestRestrictedProfileSweep:
         # state 文件**不得**被清扫删除：共享卷上的这些文件属于**其他容器**的
         # 活 gateway（2026-10-12 实测：四容器同时启动时互相删对方 state =
         # 跨容器友军火力；开启清理仅保留 wrapper 既有的一次性启动块）。
-        assert (home / "profiles" / "coder" / "gateway_state.json").exists(), (
+        assert (
+            home / "profiles" / "coder" / "gateway_state.json"
+        ).exists(), (
             "清扫删了其他 profile 的 state 文件——共享卷上是别人家活 gateway 的文件"
         )
-        assert (home / "gateway_state.json").exists(), "清扫删了根 state 文件（属默认容器）"
+        assert (
+            home / "gateway_state.json"
+        ).exists(), "清扫删了根 state 文件（属默认容器）"
 
     def test_revived_stray_is_suppressed_again(self, tmp_path: Path):
         """hydra 场景：第一轮压制后游荡站起来 → 后续轮次必须再次压制并显式记录。"""
@@ -247,10 +253,175 @@ class TestSlotRootAutoDetect:
 
     def test_sweep_block_detects_v023_slot_root_with_fallback(self):
         block = _extract_block()
-        assert 'GW_SVC_ROOT="${GW_SVC_ROOT:-}"' in block, (
-            "GW_SVC_ROOT 默认写死路径会让 v0.23 的清扫永远扫不到槽"
-        )
+        assert (
+            'GW_SVC_ROOT="${GW_SVC_ROOT:-}"' in block
+        ), "GW_SVC_ROOT 默认写死路径会让 v0.23 的清扫永远扫不到槽"
         assert "/run/hermes-service/gateway-*" in block
         assert "GW_SVC_ROOT=/run/hermes-service" in block
         assert "GW_SVC_ROOT=/run/service" in block, "旧镜像布局的回退不能丢"
 
+
+# ── GH symlink helpers ───────────────────────────────────────────────────────
+
+
+def _extract_gh_symlink_block() -> str:
+    """Extract the gh config symlink section (up to the hosts.yml sync block)."""
+    text = WRAPPER.read_text(encoding="utf-8")
+    start = text.index(GH_SYMLINK_START)
+    end = text.index(GH_HOSTS_SYNC_START)
+    assert start < end
+    return text[start:end]
+
+
+def _run_gh_symlink_block(
+    tmp_path: Path,
+    hermes_home: Path,
+) -> subprocess.CompletedProcess[str]:
+    """Extract the gh symlink block, substitute /opt/data paths with tmp paths,
+    and run it in a subprocess so the test can inspect the resulting symlinks.
+
+    Path substitutions applied:
+      /opt/data   → hermes_home  (the per-test hermes data root)
+      /root       → tmp_path/fake_root  (avoids touching the real /root dir)
+      /opt/gh-config → tmp_path/gh_config_target  (symlink target)
+    """
+    block = _extract_gh_symlink_block()
+    fake_root = tmp_path / "fake_root"
+    (fake_root / ".config").mkdir(parents=True, exist_ok=True)
+    gh_config_target = tmp_path / "opt_gh_config"
+    gh_config_target.mkdir(exist_ok=True)
+
+    patched = (
+        block.replace("/opt/data", str(hermes_home))
+        .replace("/root", str(fake_root))
+        .replace("/opt/gh-config", str(gh_config_target))
+    )
+    script = "set -euo pipefail\n" + patched
+    return subprocess.run(
+        ["bash", "-c", script],
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+
+
+class TestGhDaoyuanSymlink:
+    """daoyuan must receive a gh config symlink; finance and default must NOT.
+
+    Phase 2 requires GH_ENABLED_PROFILE_HOMES to include
+    'profiles/daoyuan/home' and the loop to create home/.config when only the
+    profile directory (not the terminal home) already exists.
+
+    Every test here that checks daoyuan is RED because:
+      - 'profiles/daoyuan/home' is absent from GH_ENABLED_PROFILE_HOMES.
+      - The loop skips profiles whose terminal home dir does not yet exist.
+    """
+
+    def test_daoyuan_in_gh_enabled_profile_homes_static(self) -> None:
+        """Static: 'profiles/daoyuan/home' must appear in GH_ENABLED_PROFILE_HOMES.
+
+        RED because: the assignment currently reads
+            GH_ENABLED_PROFILE_HOMES="profiles/coder/home"
+        and daoyuan is absent.
+        """
+        block = _extract_gh_symlink_block()
+        for line in block.splitlines():
+            stripped = line.strip()
+            if stripped.startswith(
+                "GH_ENABLED_PROFILE_HOMES="
+            ) and not stripped.startswith("#"):
+                assert "daoyuan" in stripped, (
+                    f"'profiles/daoyuan/home' is missing from "
+                    f"GH_ENABLED_PROFILE_HOMES assignment: {stripped!r}"
+                )
+                return
+        # Fallback: check if the variable has a ${...-default} form covering daoyuan
+        assert "daoyuan" in block, (
+            "GH_ENABLED_PROFILE_HOMES assignment not found or daoyuan absent "
+            "from the gh symlink block"
+        )
+
+    def test_daoyuan_home_config_created_and_gh_symlinked(self, tmp_path: Path) -> None:
+        """Runtime: when profiles/daoyuan/ exists but home/.config does not,
+        the wrapper must mkdir home/.config and create a gh symlink.
+
+        RED because: (a) daoyuan is not in GH_ENABLED_PROFILE_HOMES, and
+        (b) even after adding it the loop skips when the terminal home dir
+        does not yet exist — but the plan requires the wrapper to CREATE it.
+        """
+        hermes_home = tmp_path / "hermes_home"
+        # daoyuan profile dir exists; terminal home does NOT.
+        (hermes_home / "profiles" / "daoyuan").mkdir(parents=True)
+        # coder has a full home/.config already (must keep working).
+        (hermes_home / "profiles" / "coder" / "home" / ".config").mkdir(parents=True)
+
+        r = _run_gh_symlink_block(tmp_path, hermes_home)
+        assert r.returncode == 0, r.stderr
+
+        daoyuan_gh = hermes_home / "profiles" / "daoyuan" / "home" / ".config" / "gh"
+        assert daoyuan_gh.exists(), (
+            f"profiles/daoyuan/home/.config/gh symlink was not created; "
+            f"stdout: {r.stdout!r}"
+        )
+
+    def test_finance_does_not_receive_gh_symlink(self, tmp_path: Path) -> None:
+        """finance must NOT receive a gh symlink regardless of whether its home exists.
+
+        This is a negative guard: passes now, must stay GREEN after Coding Agent
+        changes GH_ENABLED_PROFILE_HOMES to add daoyuan.
+        """
+        hermes_home = tmp_path / "hermes_home"
+        (hermes_home / "profiles" / "finance" / "home" / ".config").mkdir(parents=True)
+        # coder dir to satisfy the existing list entry.
+        (hermes_home / "profiles" / "coder" / "home" / ".config").mkdir(parents=True)
+
+        r = _run_gh_symlink_block(tmp_path, hermes_home)
+        assert r.returncode == 0, r.stderr
+
+        finance_gh = hermes_home / "profiles" / "finance" / "home" / ".config" / "gh"
+        assert not finance_gh.exists(), (
+            "finance profile must NOT have a gh config symlink; "
+            f"stdout: {r.stdout!r}"
+        )
+
+    def test_default_home_does_not_receive_gh_symlink(self, tmp_path: Path) -> None:
+        """The default-profile terminal home must NOT receive a gh symlink.
+
+        (default profile authenticates via hosts.yml written at container start,
+        not via a profile-home symlink.)
+        RED/GREEN: passes now, must stay GREEN.
+        """
+        hermes_home = tmp_path / "hermes_home"
+        # Simulate the default-profile terminal home.
+        (hermes_home / "home" / ".config").mkdir(parents=True)
+        (hermes_home / "profiles" / "coder" / "home" / ".config").mkdir(parents=True)
+
+        r = _run_gh_symlink_block(tmp_path, hermes_home)
+        assert r.returncode == 0, r.stderr
+
+        default_gh = hermes_home / "home" / ".config" / "gh"
+        assert not default_gh.exists(), (
+            "default-profile terminal home must not have a gh symlink; "
+            f"stdout: {r.stdout!r}"
+        )
+
+    def test_legacy_global_gh_dirs_removed(self, tmp_path: Path) -> None:
+        """The three legacy global gh dirs must be removed by the cleanup block.
+
+        Passes now (cleanup is already in the wrapper); kept as regression guard.
+        """
+        hermes_home = tmp_path / "hermes_home"
+        # Pre-create the legacy directories.
+        (hermes_home / ".config" / "gh").mkdir(parents=True)
+        (hermes_home / "home" / ".config" / "gh").mkdir(parents=True)
+        (hermes_home / "profiles" / "coder" / "home" / ".config").mkdir(parents=True)
+
+        r = _run_gh_symlink_block(tmp_path, hermes_home)
+        assert r.returncode == 0, r.stderr
+
+        assert not (
+            hermes_home / ".config" / "gh"
+        ).exists(), "/opt/data/.config/gh was not removed"
+        assert not (
+            hermes_home / "home" / ".config" / "gh"
+        ).exists(), "/opt/data/home/.config/gh was not removed"

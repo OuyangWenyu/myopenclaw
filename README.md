@@ -73,7 +73,7 @@ myopenclaw/  (本仓库)     ← Docker 编排 + 执行层 + 兼容层
 ```
 
 - **两类配合关系**：① **构建/部署依赖**（前六个仓库：源码进 build context、volume mount 或本机 MCP 服务；其中 `zhixun-agent` 是**团队服务**——水文 MCP、知汛背后的能力，服务器侧随知汛栈一起部署）；② **运行时消费**（`server-monitoring`：团队维护的服务端，本仓只做客户端接入——爱玛士/爱码士/天一通过 HTTPS + Bearer 调其只读 MCP（校园域名入口走公网证书，内网直连用自签 CA），13 个只读工具覆盖服务器/GFS/CI 状态；爱玛士每日 08:30 推飞书私聊、爱码士推预报系统群，天一保留按需查询）。**服务端不在本仓管理**，详见 [服务器监控 MCP](docs/server-monitoring-mcp.md)
-- **一个容器一个网关**：四个 hermes 容器各跑自己 profile 的网关（`hermes`→default/爱玛士、`hermes-coder`→coder/爱码士、`hermes-finance`→finance/贝小爷、`hermes-daoyuan`→daoyuan/道元），飞书 app 也各用各的。这层隔离不是结构保证 —— 基础镜像会给**每个**容器都建四个网关服务，靠 entrypoint 的后台清扫只留本 profile 的。机制、两类故障现场与处置口诀见 [Hermes 拓扑](docs/hermes-topology.md)
+- **一个根网关服务四个身份**：Hermes v0.23 下，爱玛士 / 爱码士 / 道元 / 贝小爷的聊天、飞书和 cron 都由 `hermes` 容器里的 multiplex 根网关服务。`hermes-coder`、`hermes-daoyuan`、`hermes-finance` 只 `sleep infinity`，方便排障。飞书 app 仍按 profile 分开。正常 CLI 的邮箱、OneDrive、钉钉由 `profile-gate.sh` 按 `HERMES_HOME` 判定。机制与排查口诀见 [Hermes 拓扑](docs/hermes-topology.md)
 - **扫码新增的助手不在这四个里面**：compose 项目 `hermes-bind`，文件是 `~/.hermes-agents/compose.yml`，不是主栈的第五个服务。见 [扫码新增 Hermes](docs/hermes-bind.md)
 - **模型与兜底**：四个 profile 主模型统一 `deepseek-flash`，兜底 `zai/glm-5.3-flash`（国内端点 `open.bigmodel.cn`，由 compose 注入 `GLM_API_KEY`）。超过视觉尺寸上限的长截图会自动缩到最长边 8000px 重试一次，不再整轮失败 —— 细节见 [Hermes 渠道](docs/hermes-channels.md)
 - **所有数据落 `~/.myagentdata/`** — 备份管线自动覆盖
@@ -124,10 +124,10 @@ cp .env.tianyi-bot.example .env.tianyi-bot  # 编辑填入飞书 App ID/Secret +
 
 | 服务 | 端口 | Compose 文件 | 说明 |
 |------|------|-------------|------|
-| hermes | 8642 | 主栈 | Hermes gateway — 爱玛士（默认 profile，飞书 bot） |
-| hermes-coder | 8643 | 主栈 | Hermes coder — 爱码士（Discord bot + Zotero 写入 + 论文管线） |
-| hermes-finance | 8644 | 主栈 | Hermes finance — 金融 agent（飞书 bot） |
-| hermes-daoyuan | 8645 | 主栈 | 道元 — 文献学者 agent（飞书 bot，Zotero 只读；仅指定用户可用：私聊 + 群聊 @；接入 paper-queue MCP） |
+| hermes | 8642 | 主栈 | multiplex 根网关 — 服务爱玛士 / 爱码士 / 道元 / 贝小爷 |
+| hermes-coder | 8643 | 主栈 | 待命容器（`sleep infinity`）；爱码士聊天由 `hermes` 根网关服务 |
+| hermes-finance | 8644 | 主栈 | 待命容器（`sleep infinity`）；贝小爷聊天由 `hermes` 根网关服务 |
+| hermes-daoyuan | 8645 | 主栈 | 待命容器（`sleep infinity`）；道元聊天由 `hermes` 根网关服务 |
 | hermes-dashboard | 9119 | 主栈 | Hermes Web 面板（只读） |
 | claude-code | 9090 | 主栈 | Claude Code + cc-connect（CC飞总，飞书直连） |
 | openclaw-gateway | 18789 | 主栈 | OpenClaw 网关（虾酱 Discord bot） |

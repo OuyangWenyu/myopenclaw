@@ -115,10 +115,18 @@ docker compose exec hermes himalaya envelope list --page-size 5
 
 ## 授权范围（仅爱玛士）
 
-邮箱能力（QQ/DLUT/Outlook 全部账户）**只授权给默认 profile 爱玛士**。爱码士/道元/finance 的容器里：
+邮箱能力（QQ/DLUT/Outlook 全部账户）**只授权给默认 profile 爱玛士**。四个助手的聊天和看板 worker 都跑在 `hermes` 根网关容器里，所以聊天期的门禁是 `profile-gate.sh`，按 `HERMES_HOME` 判定：
 
-- `himalaya` / `ortie` 二进制被拒绝桩替换，调用即返回「🚫 邮箱访问未授权给此 profile（仅爱玛士可用）」
-- 邮箱配置与 token 路径被恒空卷遮蔽（`email-config-none` / `email-tokens-none`），token 对其不可见
-- `EMAIL_*` 环境变量不注入、entrypoint 不生成任何邮箱配置
+- default（`HERMES_HOME=/opt/data`）可以调用真正的 `himalaya` / `ortie`
+- coder、daoyuan、finance 的正常 CLI 调用返回 exit 126，并提示未授权
+- 空的、未知的，或含 `..` 的 `HERMES_HOME` 同样 exit 126，不会落到默认身份
 
-你本人仍可 `docker compose exec`（root）进入受限容器操作邮箱——门禁针对 agent 行为，人是超管。要调整授权范围：改 `docker-compose.yml` 中对应服务的遮蔽卷与 `EMAIL_OUTLOOK_*` 注入，并重建镜像。
+这是软隔离。同一用户下的 shell 仍可能直接读到 `hermes` 容器里已挂载的邮箱配置；正常命令路径不会把这些能力交给非默认 profile。
+
+`hermes-coder`、`hermes-daoyuan`、`hermes-finance` 现在只 `sleep infinity`，不服务聊天。这些兄弟容器里仍然保留原来的容器级遮蔽，方便排障：
+
+- `himalaya` / `ortie` 仍是拒绝桩，调用返回「🚫 邮箱访问未授权给此 profile（仅爱玛士可用）」
+- 邮箱配置与 token 路径仍被恒空卷遮蔽（`email-config-none` / `email-tokens-none`）
+- `EMAIL_*` 环境变量不注入这些容器
+
+你本人仍可 `docker compose exec` 进入容器排障。要调整聊天期授权，改的是 `profile-gate.sh` 的 `HERMES_HOME` 判定，而不是再给兄弟容器挂上邮箱。

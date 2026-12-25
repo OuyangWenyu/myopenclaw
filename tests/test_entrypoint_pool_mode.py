@@ -53,22 +53,37 @@ def _home(tmp_path: Path, profiles: dict[str, str]) -> Path:
     return home
 
 
-def _run_state_block(home: Path, *, pool: bool, profile: str = "default") -> subprocess.CompletedProcess[str]:
+def _run_state_block(
+    home: Path,
+    *,
+    pool: bool,
+    profile: str = "default",
+    multiplex_owner: bool = False,
+) -> subprocess.CompletedProcess[str]:
     prelude = (
         "set -euo pipefail\n"
         f"HERMES_HOME={str(home)!r}\n"
         f"HERMES_PROFILE={profile!r}\n"
         f"PROFILE=${{HERMES_PROFILE:-default}}\n"
         f"HERMES_POOL={'1' if pool else '0'}\n"
+        f"HERMES_MULTIPLEX_OWNER={'1' if multiplex_owner else '0'}\n"
     )
     script = prelude + _extract(STATE_START, STATE_END)
     return subprocess.run(
-        ["bash", "-c", script], capture_output=True, text=True, check=False,
+        ["bash", "-c", script],
+        capture_output=True,
+        text=True,
+        check=False,
         env={**os.environ, "PATH": os.environ.get("PATH", "/usr/bin:/bin")},
     )
 
 
-def _run_sweep_block(tmp_path: Path, *, pool: bool) -> tuple[subprocess.CompletedProcess[str], str]:
+def _run_sweep_block(
+    tmp_path: Path,
+    *,
+    pool: bool,
+    multiplex_owner: bool = False,
+) -> tuple[subprocess.CompletedProcess[str], str]:
     """Run the isolation sweep with a fake s6-svc that records every call."""
     bin_dir = tmp_path / "bin"
     bin_dir.mkdir()
@@ -78,7 +93,8 @@ def _run_sweep_block(tmp_path: Path, *, pool: bool) -> tuple[subprocess.Complete
         encoding="utf-8",
     )
     (bin_dir / "s6-svstat").write_text(
-        '#!/usr/bin/env bash\necho "down (exited 0)"\n', encoding="utf-8",
+        '#!/usr/bin/env bash\necho "down (exited 0)"\n',
+        encoding="utf-8",
     )
     for name in ("s6-svc", "s6-svstat"):
         (bin_dir / name).chmod(0o755)
@@ -93,6 +109,7 @@ def _run_sweep_block(tmp_path: Path, *, pool: bool) -> tuple[subprocess.Complete
         "GW_SWEEP_PASSES=1\nGW_SWEEP_INTERVAL=0\nGW_SWEEP_WAIT=0\n"
         f"HERMES_PROFILE='default'\n"
         f"HERMES_POOL={'1' if pool else '0'}\n"
+        f"HERMES_MULTIPLEX_OWNER={'1' if multiplex_owner else '0'}\n"
     )
     script = prelude + _extract(SWEEP_START, SWEEP_END)
     completed = subprocess.run(
@@ -111,7 +128,9 @@ def test_pool_mode_keeps_every_profile_autostartable(tmp_path: Path) -> None:
     home = _home(
         tmp_path,
         {
-            "aabbccdd": json.dumps({"desired_state": "running", "gateway_state": "running"}),
+            "aabbccdd": json.dumps(
+                {"desired_state": "running", "gateway_state": "running"}
+            ),
             "11223344": None,  # 缺状态文件：池模式要补齐
         },
     )
@@ -120,7 +139,9 @@ def test_pool_mode_keeps_every_profile_autostartable(tmp_path: Path) -> None:
 
     for name in ("aabbccdd", "11223344"):
         state = json.loads(
-            (home / "profiles" / name / "gateway_state.json").read_text(encoding="utf-8")
+            (home / "profiles" / name / "gateway_state.json").read_text(
+                encoding="utf-8"
+            )
         )
         assert state["desired_state"] == "running", name
     assert "池模式" in completed.stdout
@@ -154,3 +175,93 @@ def test_non_pool_mode_still_sweeps(tmp_path: Path) -> None:
     completed, calls = _run_sweep_block(tmp_path, pool=False)
     assert completed.returncode == 0, completed.stderr
     assert "gateway-aabbccdd" in calls
+
+
+class TestMultiplexOwnerMode:
+    """HERMES_MULTIPLEX_OWNER=1: preserve every profile's gateway_state and avoid -dk.
+
+    This mode is used by the single hermes container that owns the root gateway
+    (multiplex).  Unlike pool mode it still runs the gateway sweep (so stray
+    sibling gateway processes are cleaned up), but unlike legacy single-profile
+    mode it must NOT delete sibling gateway_state.json files and must NOT call
+    s6-svc -dk on sibling profile slots.
+
+    Every test here is RED because HERMES_MULTIPLEX_OWNER is not yet handled in
+    the state or sweep blocks.
+    """
+
+    def test_multiplex_owner_keeps_all_soul_profiles_desired_running(
+        self, tmp_path: Path
+    ) -> None:
+        """All profiles that have SOUL.md must have desired_state=running.
+
+        RED because: non-pool mode deletes siblings' state files and never
+        creates missing ones — HERMES_MULTIPLEX_OWNER is not yet handled.
+        """
+        home = _home(
+            tmp_path,
+            {
+                "coder": json.dumps({"desired_state": "running"}),
+                "daoyuan": None,  # state file missing — must be created
+                "finance": None,
+            },
+        )
+        completed = _run_state_block(
+            home, pool=False, profile="default", multiplex_owner=True
+        )
+        assert completed.returncode == 0, completed.stderr
+
+        for name in ("coder", "daoyuan", "finance"):
+            state_file = home / "profiles" / name / "gateway_state.json"
+            assert state_file.exists(), (
+                f"profiles/{name}/gateway_state.json is missing under "
+                "HERMES_MULTIPLEX_OWNER=1 — it must be created with "
+                "desired_state=running (like pool mode does)"
+            )
+            state = json.loads(state_file.read_text(encoding="utf-8"))
+            assert state.get("desired_state") == "running", (
+                f"profiles/{name}/gateway_state.json has "
+                f"desired_state={state.get('desired_state')!r}, expected 'running'"
+            )
+
+    def test_multiplex_owner_does_not_delete_sibling_state_files(
+        self, tmp_path: Path
+    ) -> None:
+        """Existing sibling state files must not be deleted.
+
+        RED because: non-pool mode runs `rm -f ${pdir}/gateway_state.json`
+        for every non-current profile — HERMES_MULTIPLEX_OWNER is not guarded.
+        """
+        home = _home(
+            tmp_path,
+            {
+                "coder": json.dumps({"desired_state": "running"}),
+                "daoyuan": json.dumps({"desired_state": "running"}),
+            },
+        )
+        completed = _run_state_block(
+            home, pool=False, profile="default", multiplex_owner=True
+        )
+        assert completed.returncode == 0, completed.stderr
+
+        for name in ("coder", "daoyuan"):
+            assert (home / "profiles" / name / "gateway_state.json").exists(), (
+                f"MULTIPLEX_OWNER=1 deleted profiles/{name}/gateway_state.json; "
+                "it must NOT delete any sibling state file"
+            )
+
+    def test_multiplex_owner_does_not_call_s6_dk(self, tmp_path: Path) -> None:
+        """Sweep must not call s6-svc -dk under HERMES_MULTIPLEX_OWNER=1.
+
+        The root gateway owns ALL profiles; killing their s6 slots would take
+        them offline permanently.
+
+        RED because: the sweep block is guarded by HERMES_POOL but not by
+        HERMES_MULTIPLEX_OWNER, so it calls -dk on gateway-aabbccdd.
+        """
+        completed, calls = _run_sweep_block(tmp_path, pool=False, multiplex_owner=True)
+        assert completed.returncode == 0, completed.stderr
+        assert "-dk" not in calls, (
+            f"s6-svc -dk was called under HERMES_MULTIPLEX_OWNER=1: {calls!r}; "
+            "the sweep block must skip -dk calls when MULTIPLEX_OWNER is set"
+        )

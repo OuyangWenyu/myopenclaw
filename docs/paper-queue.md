@@ -22,14 +22,16 @@
 | 宿主（mylibrary 读这里） | `~/.myagentdata/paper-queue/queue.sqlite` |
 | `paper-queue-mcp` 容器内 | `/data/queue.sqlite` |
 | **hermes-daoyuan / openclaw-gateway** | **不挂载**队列目录，只能走 MCP 接口 |
-| ⚠️ claude-code / hermes / hermes-coder | 通过更宽的 `~/.myagentdata` 挂载仍可达（既有隔离缺口） |
+| **hermes** | 宽挂载 `~/.myagentdata` 之后再用 `paper-queue-mask` 盖住 `/opt/myagentdata/paper-queue`；道元走 MCP |
+| ⚠️ claude-code / hermes-coder | 通过更宽的 `~/.myagentdata` 挂载仍可达（既有隔离缺口） |
 
 同一个文件，只**直接**挂给 `paper-queue-mcp` 这个独立容器；道元接入不新建库、不复制数据，
 历史行原样保留。
 
 > ⚠️ **已知既有缺口（非本次改动引入）**：`claude-code` 以 RW 挂载整个
-> `~/.myagentdata`（还 RW 挂载 `~/code`，能读到仓库 `.env`），`hermes` / `hermes-coder`
-> 以 RO 挂载 `~/.myagentdata`。因此“队列文件对所有 agent 不可达”目前**不成立**；
+> `~/.myagentdata`（还 RW 挂载 `~/code`，能读到仓库 `.env`），`hermes-coder`
+> 以 RO 挂载 `~/.myagentdata`。`hermes` 也挂了同一目录，但队列子目录已被 mask 盖住。
+> 因此“队列文件对所有 agent 不可达”目前**不成立**；
 > 将 `claude-code` 的 `.myagentdata` 收窄到实际需要的子目录、并把仓库 `.env` 移出
 > 其可写范围，是后续独立任务。
 
@@ -269,18 +271,17 @@ python3 scripts/check_paper_queue.py --json     # JSON（cron/监控用）
 
 ```bash
 # dry-run：只打印将清理的条目，不撤销
-docker compose exec -T hermes-daoyuan /opt/hermes/.venv/bin/python \
-  /opt/data/profiles/daoyuan/scripts/paper_queue_sync.py --dry-run
+docker compose exec -T hermes sh -lc 'set -a; . /opt/data/profiles/daoyuan/.env; set +a; /opt/hermes/.venv/bin/python /opt/data/profiles/daoyuan/scripts/paper_queue_sync.py --dry-run'
 
 # 真实触发一次（会投递飞书私聊）
-docker compose exec -T hermes-daoyuan /opt/hermes/.venv/bin/hermes -p daoyuan \
+docker compose exec -T hermes /opt/hermes/.venv/bin/hermes -p daoyuan \
   cron run paper-queue-sync
 
 # 关闭：
 #   - 临时：删除 cron job（下次 start.sh 会重新注册）
 #   - 持久：清空 .env 的 PAPER_QUEUE_MCP_URL，再跑 start.sh —— 会移除已注册的
 #     paper-queue-sync job，并移除道元的 paper-queue MCP 条目
-docker compose exec -T hermes-daoyuan /opt/hermes/.venv/bin/hermes -p daoyuan \
+docker compose exec -T hermes /opt/hermes/.venv/bin/hermes -p daoyuan \
   cron remove paper-queue-sync
 ```
 
@@ -301,7 +302,7 @@ docker compose exec -T hermes-daoyuan /opt/hermes/.venv/bin/hermes -p daoyuan \
   `~/.openclaw/skills/paper-queue` 与 `~/.openclaw/extensions/paper-queue-actor`
 
 轮换 token：删掉 `.env` 里的 `PAPER_QUEUE_DAOYUAN_TOKEN=` 行，重跑 `./scripts/start.sh`；
-`up -d` 会重建 `paper-queue-mcp` 与 `hermes-daoyuan`（`restart` 不会更新容器 env）。
+`up -d` 会重建 `paper-queue-mcp` 与 `hermes`（`restart` 不会更新容器 env）。道元的 token 在 `profiles/daoyuan/.env`，由根网关按 profile 读取。
 
 关闭道元接入：**持久开关是清空 `.env` 的 `PAPER_QUEUE_MCP_URL=`**，重跑 `start.sh`：
 `ensure_hermes_paper_queue.py` 会移除道元的 MCP 条目，`start.sh` 会同时移除

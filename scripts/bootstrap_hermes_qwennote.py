@@ -153,7 +153,7 @@ def remove_server_entry(text: str) -> tuple[str, str]:
     section = _find_section(lines)
     if section is not None:
         s, e = section
-        has_content = any(l.strip() for l in lines[s + 1:e])
+        has_content = any(l.strip() for l in lines[s + 1 : e])
         if not has_content:
             del lines[s:e]
     return "".join(lines), "removed"
@@ -171,34 +171,54 @@ def _next_steps(hermes_home: Path) -> None:
     print()
     print("下一步（一次性 OAuth 授权，按提示在浏览器完成并在终端粘贴回调 URL）：")
     print("  docker compose cp scripts/qwennote_oauth_login.py hermes:/tmp/")
-    print("  docker compose exec hermes /opt/hermes/.venv/bin/python3 /tmp/qwennote_oauth_login.py")
+    print(
+        "  docker compose exec hermes /opt/hermes/.venv/bin/python3 /tmp/qwennote_oauth_login.py"
+    )
     print()
     print("验证与生效：")
     print("  docker compose exec hermes /opt/hermes/.venv/bin/hermes mcp test qwennote")
     print("  docker compose restart hermes          # 网关按会话加载，重启后可用")
     print("  隔离自检（三个受限 profile 不应出现 qwennote）：")
-    print("    docker compose exec hermes-coder /opt/hermes/.venv/bin/hermes -p coder mcp list")
+    print(
+        "    docker compose exec hermes /opt/hermes/.venv/bin/hermes -p coder mcp list"
+    )
 
 
 def main(argv: list[str] | None = None) -> None:
-    parser = argparse.ArgumentParser(description="注册/移除 qwennote（QwenNote 听记）MCP 到 Hermes 默认 profile")
-    parser.add_argument("--hermes-home", default=str(Path.home() / ".hermes"),
-                        help="Hermes home（默认 ~/.hermes，即默认 profile）")
-    parser.add_argument("--dry-run", action="store_true", help="只打印将做的修改，不写文件")
-    parser.add_argument("--disable", action="store_true", help="移除 qwennote 注册（保留 token）")
-    parser.add_argument("--force", action="store_true", help="同名但 url 不同的既有条目：允许替换")
+    parser = argparse.ArgumentParser(
+        description="注册/移除 qwennote（QwenNote 听记）MCP 到 Hermes 默认 profile"
+    )
+    parser.add_argument(
+        "--hermes-home",
+        default=str(Path.home() / ".hermes"),
+        help="Hermes home（默认 ~/.hermes，即默认 profile）",
+    )
+    parser.add_argument(
+        "--dry-run", action="store_true", help="只打印将做的修改，不写文件"
+    )
+    parser.add_argument(
+        "--disable", action="store_true", help="移除 qwennote 注册（保留 token）"
+    )
+    parser.add_argument(
+        "--force", action="store_true", help="同名但 url 不同的既有条目：允许替换"
+    )
     args = parser.parse_args(argv)
 
     config_path = Path(args.hermes_home).expanduser() / "config.yaml"
     guard_default_home(config_path)
     if not config_path.exists():
-        raise SystemExit(f"Hermes 配置不存在: {config_path} —— 先启动一次 Hermes 生成配置")
+        raise SystemExit(
+            f"Hermes 配置不存在: {config_path} —— 先启动一次 Hermes 生成配置"
+        )
 
     text = config_path.read_text(encoding="utf-8")
 
     if args.disable:
         new_text, status = remove_server_entry(text)
-        verb = {"removed": "已移除 qwennote 注册", "absent": "qwennote 未注册，无需移除"}[status]
+        verb = {
+            "removed": "已移除 qwennote 注册",
+            "absent": "qwennote 未注册，无需移除",
+        }[status]
     else:
         new_text, status = ensure_server_entry(text, force=args.force)
         verb = {
@@ -220,7 +240,11 @@ def main(argv: list[str] | None = None) -> None:
         if args.dry_run:
             print("DRY-RUN: 不做写入。将产生的差异（节选）：")
             for line in new_text.splitlines():
-                if SERVER_NAME in line or line.startswith("  ") or line.startswith("mcp_servers"):
+                if (
+                    SERVER_NAME in line
+                    or line.startswith("  ")
+                    or line.startswith("mcp_servers")
+                ):
                     print("  | " + line)
             return
         backup = _backup(config_path)

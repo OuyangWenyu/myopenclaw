@@ -1,6 +1,6 @@
 # 仓库 Issue 入口（道元 · repo-issue-intake）
 
-道元（`hermes-daoyuan`，飞书文献/情报助手）在 2026-11-24 获得 **GitHub / GitCode CLI 写能力**：
+道元（daoyuan profile，飞书文献/情报助手；聊天由 `hermes` 根网关服务）在 2026-11-24 获得 **GitHub / GitCode CLI 写能力**：
 当用户在对话里发来一个仓库、链接、工具或想法，判断「这东西对我们哪个仓库有用」后，
 直接给我们**自己的仓库**建一条 issue，并把链接回报到当前飞书会话。
 
@@ -81,8 +81,12 @@ python3 skills/repo-issue-intake/scripts/refresh_allowlist.py --sqlite ~/.myagen
 
 手动冒烟（不真正创建）：
 
+`file_issue.py` 按 `HERMES_HOME` 判定道元。`hermes` 容器默认 `HERMES_HOME=/opt/data`，直接跑会被拒绝；兄弟容器 `hermes-daoyuan` 的默认 `HERMES_HOME` 也是 `/opt/data`。
+
 ```bash
-docker compose exec -T hermes-daoyuan sh -lc '
+docker compose exec -T hermes sh -lc '
+  export HERMES_HOME=/opt/data/profiles/daoyuan
+  export HOME=/opt/data/profiles/daoyuan/home
   cat > /tmp/body.md <<EOF
 ## 来源
 - 链接：https://example.com/demo
@@ -98,26 +102,26 @@ python3 /opt/hermes-skills/repo-issue-intake/scripts/file_issue.py \
 
 ```bash
 # 白名单
-docker compose exec -T hermes-daoyuan python3 /opt/hermes-skills/repo-issue-intake/scripts/file_issue.py --list-targets
+docker compose exec -T hermes sh -lc 'HERMES_HOME=/opt/data/profiles/daoyuan python3 /opt/hermes-skills/repo-issue-intake/scripts/file_issue.py --list-targets'
 
-# gh：模拟 terminal（token 已被 Hermes 剥掉）
-docker compose exec -T --user hermes hermes-daoyuan sh -lc 'env -u GH_TOKEN -u GITHUB_TOKEN gh auth status'
+# gh：模拟道元 terminal（token 已被 Hermes 剥掉；gh 配置在道元 profile home）
+docker compose exec -T --user hermes hermes sh -lc 'HOME=/opt/data/profiles/daoyuan/home env -u GH_TOKEN -u GITHUB_TOKEN gh auth status'
 
 # gc
-docker compose exec -T hermes-daoyuan gc auth status
+docker compose exec -T hermes gc auth status
 
 # skill 是否被道元加载
-docker compose exec -T hermes-daoyuan /opt/hermes/.venv/bin/hermes -p daoyuan skills list | grep repo-issue-intake
+docker compose exec -T hermes /opt/hermes/.venv/bin/hermes -p daoyuan skills list | grep repo-issue-intake
 
 # 最近创建（人工核对）
-docker compose exec -T hermes-daoyuan sh -lc 'gh issue list -R iHeadWater/aisecretary --limit 5'
+docker compose exec -T --user hermes hermes sh -lc 'HOME=/opt/data/profiles/daoyuan/home gh issue list -R iHeadWater/aisecretary --limit 5'
 ```
 
 | 现象 | 原因 / 处理 |
 |---|---|
 | `gh auth status` 报 not logged in | `/opt/gh-config/hosts.yml` 缺失或 token 失效；改 `.env` 的 `GH_TOKEN` 后重启容器（wrapper 会重写 hosts.yml） |
 | gh 显示两个 account（GH_TOKEN + hosts.yml） | 交互式 exec 的 shell 里有 `GH_TOKEN`；agent terminal 里不会。属正常 |
-| gc 未登录 | `GITCODE_TOKEN` 没注入或已过期；检查 `.env` 后 `docker compose up -d hermes-daoyuan` |
+| gc 未登录 | `GITCODE_TOKEN` 没注入或已过期；检查 `.env` 后 `docker compose up -d hermes` |
 | `ERROR=gh issue list 失败：HTTP 401` | token 过期或被撤；不要 `gh auth login`，改宿主 `.env` |
 | 查重把正常新 issue 挡了 | 先看候选链接；确实不同再 `--force`，并在正文写差异 |
 | `ERROR=issue 可能已创建，但输出里没有编号` | **不要再跑一次**；先 `gh issue list -L 5` 确认 |
