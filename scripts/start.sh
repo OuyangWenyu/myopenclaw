@@ -1446,9 +1446,15 @@ if compgen -G "${_external_mcp_store}/pairs/*.json" >/dev/null 2>&1; then
     fi
     sleep 2
   done
+  _external_mcp_extra=""
+  _hermes_started_after_external_mcp="$(docker inspect hermes --format '{{.State.StartedAt}}' 2>/dev/null || true)"
+  if [[ -z "${_hermes_started_before:-}" || "${_hermes_started_before}" != "${_hermes_started_after_external_mcp}" ]]; then
+    # hermes 在本次启动中被创建/重建：网关会从磁盘读最终配置，无需也无法热重载。
+    _external_mcp_extra="--no-reload"
+  fi
   if [[ "${_external_mcp_ready}" != "true" ]]; then
     echo "   ⚠️  外部 MCP：hermes 未就绪，跳过自动附着（稍后手动: python3 scripts/external_mcp.py apply）"
-  elif python3 "${REPO_ROOT}/scripts/external_mcp.py" apply; then
+  elif python3 "${REPO_ROOT}/scripts/external_mcp.py" apply ${_external_mcp_extra}; then
     echo "   🔌 外部 MCP 热附着完成"
   else
     echo "   ⚠️  外部 MCP 校验失败（见上方 MATCH_*/LOCAL_*）；主栈继续启动，该服务保持未附着"

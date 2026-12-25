@@ -560,6 +560,38 @@ def test_patched_reload_still_checks_guard_activation(tmp_path: Path) -> None:
     assert core.LOCAL_AGENT_REFRESH_UNAVAILABLE not in result.warnings
 
 
+def test_cli_no_reload_writes_without_reload_and_no_hint(tmp_path, capsys) -> None:
+    ws = make_workspace(tmp_path, tier="chat")
+    assert pair_workspace(ws).code is None
+    reload = FakeReload()
+    deps = make_deps(
+        ws, docker=FakeDocker(), probe=FakeProbe(tier="chat"), reload=reload
+    )
+    rc = mod.main(
+        [
+            "apply",
+            "--store",
+            str(ws.store),
+            "--hermes-root",
+            str(ws.hermes_root),
+            "--no-reload",
+            "--json",
+        ],
+        deps=deps,
+    )
+    assert rc == 0
+    payload = json.loads(capsys.readouterr().out)
+    result = payload["results"][0]
+    assert result["status"] == "applied"
+    assert result["reloaded"] is None
+    assert result["agents_refreshed"] is False
+    assert "hint" not in payload
+    assert reload.calls == []
+    data = yaml.safe_load(ws.config.read_text(encoding="utf-8"))
+    assert SERVICE in data["mcp_servers"]
+    assert ENV_VAR in ws.env.read_text(encoding="utf-8")
+
+
 def test_apply_cli_hint_omitted_when_agents_refreshed(tmp_path: Path, capsys) -> None:
     ws = make_workspace(tmp_path, tier="chat")
     assert pair_workspace(ws).code is None

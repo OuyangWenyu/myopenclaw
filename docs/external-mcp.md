@@ -114,6 +114,7 @@ python3 scripts/external_mcp.py unpair --service example-service
 
 - **空信任层 / 无配对**：`apply` 打印 `no paired external MCP services` 并退出 0，不调用 `docker`、不创建目录、不写任何文件；`--json` 模式下输出空结果对象（`results`/`services` 为空，`message` 保留同一提示）。
 - **`--dry-run`**：静态校验（描述符/漂移/凭据/守卫/owner/工具集静态一致性/命名冲突）照常执行；网络、代理、探针与工具集实际观察标记为 `skipped`；不产生 Docker 变更与文件写入，也不调用 reload。
+- **`--no-reload`**：只写网络/凭据/配置（单次写入，不做两段式移除-重加），不调用网关 reload，也不输出 `/reload-mcp` 提示。供启动脚本在 `hermes` 容器刚被创建/重建时使用（网关启动时会直接读取落盘的最终配置）。
 - **退出码**：`0` 全部成功；`1` 有服务校验失败；`2` 用法或存储错误。
 
 `apply` 有变更时会提示：如当前有已打开的会话，请在目标 profile 的私聊发 `/reload-mcp` 刷新工具表。若目标网关已打上会话刷新补丁（回执 `mcp_agents_refreshed: true`），提示不再输出、`--json` 也不再带 `hint`。
@@ -123,7 +124,7 @@ python3 scripts/external_mcp.py unpair --service example-service
 `scripts/start.sh` 在 `docker compose up` 与 Hermes 重启完成后、Uptime Kuma 初始化之前执行一段可选的热附着：
 
 - 先按 `MYOPENCLAW_EXTERNAL_MCP_STORE` / `${XDG_CONFIG_HOME:-$HOME/.config}/myopenclaw/external-mcp` 定位信任层；`pairs/*.json` 不存在时整段跳过，**不调用 python/docker、不输出任何内容**。
-- 存在配对记录时，最多等待 30 秒确认 `hermes` 容器处于 `Up`，然后执行 `python3 scripts/external_mcp.py apply`。
+- 存在配对记录时，最多等待 30 秒确认 `hermes` 容器处于 `Up`，然后执行 `python3 scripts/external_mcp.py apply`。若 `hermes` 的 `StartedAt` 与本次启动前不同（容器刚被创建/重建），追加 `--no-reload`：此时网关尚未/正在启动，会直接读取落盘配置，避免无意义的重载告警；容器未重建时走正常 `apply`（含 reload 与会话刷新）。
 - 返回 `0` 打印完成；返回非零（校验失败或存储错误）只打印 `MATCH_*`/`LOCAL_*` 告警，**不阻塞主栈启动**，该服务保持未附着。
 - `docker network connect` 是运行时状态，容器重建后会丢失；下次 `start.sh` 自动 `apply` 会把它接回并补齐配置。
 - 该段不含任何具体服务名；手工执行与 `start.sh` 走同一份信任层与 `apply` 逻辑。

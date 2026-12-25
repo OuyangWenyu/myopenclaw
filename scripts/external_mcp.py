@@ -194,14 +194,21 @@ def _run_apply(
             return 1
         pairs = selected
     active = _resolve_deps(deps, hermes_root)
+    no_reload = bool(getattr(args, "no_reload", False))
     results = [
-        apply_service(pair, store, active, dry_run=bool(args.dry_run))
+        apply_service(
+            pair,
+            store,
+            active,
+            dry_run=bool(args.dry_run),
+            reload_enabled=not no_reload,
+        )
         for pair in pairs
     ]
     needs_reload_hint = any(
         result.status == "applied" and not result.agents_refreshed
         for result in results
-    )
+    ) and not no_reload
     if args.json:
         payload: dict[str, object] = {
             "results": [_result_to_dict(result) for result in results]
@@ -324,6 +331,11 @@ def build_parser() -> argparse.ArgumentParser:
     )
     apply_parser.add_argument("--service", default=None)
     apply_parser.add_argument("--dry-run", action="store_true")
+    apply_parser.add_argument(
+        "--no-reload",
+        action="store_true",
+        help="只写网络/凭据/配置，不调用网关重载（供 start.sh 在容器刚重建时使用）",
+    )
 
     sub.add_parser("status", parents=[common], help="查看配对与附着状态")
 

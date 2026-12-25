@@ -220,6 +220,7 @@ def apply_service(
     deps: Deps,
     *,
     dry_run: bool = False,
+    reload_enabled: bool = True,
 ) -> ServiceResult:
     service_id = pair.get("service_id") if isinstance(pair, Mapping) else None
     label = service_id if _valid_id(service_id) else "<invalid>"
@@ -331,7 +332,7 @@ def apply_service(
     try:
         if env_changed:
             atomic_write(paths.env, new_env, mode=0o600)
-        if existing_state == "managed" and changed_any:
+        if reload_enabled and existing_state == "managed" and changed_any:
             # Gateway reconcile only reconnects removed/added MCP servers, so
             # token rotation or network reattach must also drop the entry and
             # reload before writing the (possibly identical) managed block.
@@ -349,10 +350,11 @@ def apply_service(
             )
         elif config_changed:
             atomic_write(paths.config, new_config, mode=config_mode)
-            reloaded, agents_refreshed = _call_reload(
-                deps, profile, container, tier.required_guard, warnings
-            )
-        elif changed_any:
+            if reload_enabled:
+                reloaded, agents_refreshed = _call_reload(
+                    deps, profile, container, tier.required_guard, warnings
+                )
+        elif changed_any and reload_enabled:
             reloaded, agents_refreshed = _call_reload(
                 deps, profile, container, tier.required_guard, warnings
             )

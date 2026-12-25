@@ -64,6 +64,12 @@ class TestStartWiringStatic:
             line.strip().startswith("exit") for line in block.splitlines()
         ), "apply 失败不得退出主脚本"
 
+    def test_recreated_hermes_uses_no_reload_switch(self):
+        block = _block()
+        assert "--no-reload" in block
+        assert "_hermes_started_before" in block
+        assert 'apply ${_external_mcp_extra}' in block
+
     def test_shell_syntax_is_valid(self):
         result = subprocess.run(
             ["bash", "-n", str(START_SH_PATH)], capture_output=True, text=True
@@ -82,6 +88,7 @@ def _run_block(
     pairs: bool,
     docker_up: bool = True,
     apply_rc: int = 0,
+    recreated: bool = True,
 ) -> tuple[subprocess.CompletedProcess[str], Path, Path]:
     store = tmp_path / "store"
     store.mkdir(parents=True, exist_ok=True)
@@ -96,7 +103,7 @@ def _run_block(
         apply_script,
         "#!/usr/bin/env python3\n"
         "import os, pathlib, sys\n"
-        "pathlib.Path(os.environ['CALL_LOG']).open('a').write('python3\\n')\n"
+        "pathlib.Path(os.environ['CALL_LOG']).open('a').write('python3 ' + ' '.join(sys.argv[1:]) + '\\n')\n"
         f"print('apply-run rc={apply_rc}')\n"
         f"sys.exit({apply_rc})\n",
     )
@@ -107,6 +114,7 @@ def _run_block(
         bin_dir / "docker",
         "#!/usr/bin/env bash\n"
         'echo "docker $*" >> "${CALL_LOG}"\n'
+        'if [[ "$1" == "inspect" && "$2" == "hermes" ]]; then echo "${INSPECT_TS}"; exit 0; fi\n'
         + ("echo 'hermes Up 1 minute'\n" if docker_up else "echo 'NAME STATUS'\n"),
     )
     _write_exec(bin_dir / "sleep", "#!/usr/bin/env bash\nexit 0\n")
@@ -115,6 +123,7 @@ def _run_block(
     script = (
         "set -euo pipefail\n"
         f"REPO_ROOT={shlex.quote(str(repo))}\n"
+        f"_hermes_started_before={shlex.quote('BEFORE_TS' if recreated else 'SAME_TS')}\n"
         + _block()
         + "\necho AFTER_BLOCK\n"
     )
@@ -126,6 +135,7 @@ def _run_block(
             "HOME": str(tmp_path),
             "MYOPENCLAW_EXTERNAL_MCP_STORE": str(store),
             "CALL_LOG": str(call_log),
+            "INSPECT_TS": "AFTER_TS" if recreated else "SAME_TS",
             "PATH": f"{bin_dir}{os.pathsep}{env.get('PATH', '')}",
         }
     )
@@ -150,14 +160,31 @@ class TestStartWiringBehavior:
         assert "AFTER_BLOCK" in result.stdout
         calls = call_log.read_text(encoding="utf-8").splitlines()
         assert any(line.startswith("docker compose ps hermes") for line in calls)
-        assert "python3" in calls
+        assert any(line.startswith("python3 ") for line in calls)
+
+    def test_recreated_hermes_passes_no_reload(self, tmp_path):
+        result, call_log, _ = _run_block(tmp_path, pairs=True, recreated=True)
+        assert result.returncode == 0
+        calls = call_log.read_text(encoding="utf-8").splitlines()
+        python_calls = [line for line in calls if line.startswith("python3 ")]
+        assert len(python_calls) == 1
+        assert "--no-reload" in python_calls[0]
+
+    def test_running_hermes_does_not_pass_no_reload(self, tmp_path):
+        result, call_log, _ = _run_block(tmp_path, pairs=True, recreated=False)
+        assert result.returncode == 0
+        calls = call_log.read_text(encoding="utf-8").splitlines()
+        python_calls = [line for line in calls if line.startswith("python3 ")]
+        assert len(python_calls) == 1
+        assert "--no-reload" not in python_calls[0]
 
     def test_apply_failure_warns_but_does_not_block_startup(self, tmp_path):
         result, call_log, _ = _run_block(tmp_path, pairs=True, apply_rc=1)
         assert result.returncode == 0
         assert "外部 MCP 校验失败" in result.stdout
         assert "AFTER_BLOCK" in result.stdout
-        assert "python3" in call_log.read_text(encoding="utf-8").splitlines()
+        calls = call_log.read_text(encoding="utf-8").splitlines()
+        assert any(line.startswith("python3 ") for line in calls)
 
     def test_hermes_not_ready_warns_and_skips_apply(self, tmp_path):
         result, call_log, _ = _run_block(
@@ -167,4 +194,4 @@ class TestStartWiringBehavior:
         assert "hermes 未就绪" in result.stdout
         assert "AFTER_BLOCK" in result.stdout
         calls = call_log.read_text(encoding="utf-8").splitlines()
-        assert "python3" not in calls
+        assert not any(line.startswith("python3 ") for line in calls)
