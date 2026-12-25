@@ -182,9 +182,25 @@ GFS（含 stage 失败 / cycle 年龄 / UNKNOWN 原因）、失败证据、各�
 
 Hermes 两个 profile 的 MCP 条目由 `scripts/ensure_hermes_server_monitoring.py` 幂等写入
 （profile 不继承彼此的 `mcp_servers`），配置里只写 `${SERVER_MONITORING_MCP_URL}` /
-`${SERVER_MONITORING_MCP_TOKEN}` 占位符；真实值只放 `.env`（gitignored），由 compose 注入
-`hermes` / `hermes-coder`。URL 为空 = 自动移除条目。改 `.env` 后跑 `./scripts/start.sh`：
-它在 `up -d` 前重写受管条目，并在容器未被重建时重启对应 profile。
+`${SERVER_MONITORING_MCP_TOKEN}` 占位符；真实值只放仓库根 `.env`（gitignored，**唯一真源**），
+由 compose 注入 `hermes` / `hermes-coder`。
+
+⚠️ **v0.23 multiplex 的密钥作用域**：路由 profile（coder / daoyuan / finance）解析 `${VAR}`
+**只读本 profile 的 `.env`**，不合并容器进程环境变量；只有 default profile 的 launch scope
+会合并容器 env。因此脚本在写/移除 `config.yaml` 条目的同时，还会同步管理**与配置同目录的
+`.env`**（default → `~/.hermes/.env`，coder → `~/.hermes/profiles/coder/.env`）：
+
+- 启用（URL 与 token 都非空）→ 写入/更新 `SERVER_MONITORING_MCP_URL` 与
+  `SERVER_MONITORING_MCP_TOKEN`（取自 `--url/--token` 或 `--env-file`/进程环境，与配置条目
+  同源；不打印值、不写进 `config.yaml`）；
+- URL 或 token 为空 / `--disable` → 从该 `.env` 移除这两个键；
+- 其余行与注释保留；已有文件保留原权限，新建为 `0600`；临时文件 + `os.replace` 原子写；
+- `--dry-run` 只报告（`env-would-write` / `env-would-remove`），不写配置也不写 `.env`；
+  配置冲突（`conflict:unmanaged` 等，退出码 1）时不动 `.env`。
+
+URL 为空 = 自动移除条目。改仓库根 `.env` 后跑 `./scripts/start.sh`：它在 `up -d` 前重写受管
+条目并同步两个 profile 的 `.env`，在容器未被重建时重启对应 profile。两个 profile 的 `.env`
+位于 `~/.hermes` 数据卷（容器内 `/opt/data`），multiplex 根网关按 profile 读取。
 
 **日报 skill / cron**：`skills/server-monitoring-digest/SKILL.md`（repo 只读挂载到
 `/opt/hermes-skills/server-monitoring-digest`，两个 profile 各一条 symlink）。`start.sh`
