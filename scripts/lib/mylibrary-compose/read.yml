@@ -1,0 +1,4 @@
+services:
+  mylibrary:
+    labels:
+      ai.myopenclaw.owner: "${MYOPENCLAW_ML_OWNER:?}"

@@ -22,7 +22,7 @@
 # =============================================================
 
 _python_ok() {
-    "$1" -c 'import sys; raise SystemExit(0 if sys.version_info >= (3, 10) else 1)' 2>/dev/null
+    "$1" -c 'import sys; raise SystemExit(0 if sys.version_info >= (3, int(sys.argv[1])) else 1)' "${2:-10}" 2>/dev/null
 }
 
 _python_is_conda() {
@@ -33,17 +33,21 @@ _python_is_conda() {
 }
 
 resolve_python3() {
-    local candidate
-    for candidate in "$(command -v python3 2>/dev/null || true)" \
+    local candidate minimum="${1:-10}"
+    local -a candidates=()
+    while IFS= read -r candidate; do
+        candidates+=("$candidate")
+    done < <(type -aP python3 2>/dev/null || true)
+    for candidate in "${candidates[@]:-}" \
                      /opt/homebrew/bin/python3 \
                      /usr/local/bin/python3 \
                      /usr/bin/python3; do
         [[ -n "${candidate}" && -x "${candidate}" ]] || continue
         _python_is_conda "${candidate}" && continue
-        _python_ok "${candidate}" || continue
+        _python_ok "${candidate}" "$minimum" || continue
         printf '%s\n' "${candidate}"
         return 0
     done
-    echo "❌ 找不到 Python >= 3.10（已排除 conda 路径）；装一个 Homebrew python 后重试" >&2
+    echo "❌ 找不到 Python >= 3.${minimum}（已排除 conda 路径）；装一个 Homebrew python 后重试" >&2
     return 1
 }
