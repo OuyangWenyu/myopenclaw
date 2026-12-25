@@ -85,7 +85,7 @@ docker compose exec backup-cron crontab -l
 
 # 3. 检查 Hermes cron（默认 profile / coder / daoyuan）
 docker compose exec hermes /opt/hermes/.venv/bin/hermes cron list
-docker compose exec hermes-daoyuan /opt/hermes/.venv/bin/hermes -p daoyuan cron list
+docker compose exec hermes /opt/hermes/.venv/bin/hermes -p daoyuan cron list
 
 # 4. 检查 dailyinfo 推送自检（07:45，三路：Discord / 网页 / 道元）
 launchctl list | grep dailyinfo-push-check

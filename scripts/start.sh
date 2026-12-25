@@ -975,14 +975,12 @@ fi
 
 if [[ "${_hermes_auth_changed}" == "true" ]]; then
   echo "🔄 Hermes repo-scanner auth 已变更，重启 hermes 服务使其生效..."
-  _restart_hermes=(hermes hermes-coder hermes-finance)
-  if [[ "${_mylibrary_busy}" != true ]]; then
-    _restart_hermes+=(hermes-daoyuan)
-  fi
-  if docker compose restart "${_restart_hermes[@]}" >/dev/null 2>&1; then
+  if [[ "${_mylibrary_busy}" == true ]]; then
+    echo "   ⚠️  MyLibrary 忙，暂缓重启 hermes"
+  elif docker compose restart hermes hermes-coder >/dev/null 2>&1; then
     echo "   ✅ 已重启"
   else
-    echo "   ⚠️  重启失败，请手动: docker compose restart ${_restart_hermes[*]}"
+    echo "   ⚠️  重启失败，请手动: docker compose restart hermes hermes-coder"
   fi
 fi
 
@@ -1004,23 +1002,23 @@ restart_hermes_for_mcp() {
     echo "   ⚠️  ${container} 重启失败，请手动执行: docker compose restart ${container}"
   fi
 }
-if [[ "${_hermes_auth_changed}" != "true" ]]; then
+if [[ "${_hermes_auth_changed}" != "true" && "${_mylibrary_busy}" != true ]]; then
   restart_hermes_for_mcp hermes "${DEFAULT_MCP_STATUS}" "${_hermes_started_before}" "爱玛士"
-  restart_hermes_for_mcp hermes-coder "${CODER_MCP_STATUS}" "${_coder_started_before}" "爱码士"
+  restart_hermes_for_mcp hermes "${CODER_MCP_STATUS}" "${_hermes_started_before}" "爱码士"
 fi
 
 # 道元的 cron.wrap_response 是投递时读取的 profile 配置；容器没在本次 up 中重建时
 # 重启一次以确保重新加载（与上面 MCP 配置同一套路）。
 if [[ "${_mylibrary_busy}" != true && "${_hermes_auth_changed}" != "true" && "${DAOYUAN_CRON_STATUS}" == written* ]]; then
-  _daoyuan_started_after="$(docker inspect hermes-daoyuan --format '{{.State.StartedAt}}' 2>/dev/null || true)"
-  if [[ "${_daoyuan_started_before}" != "${_daoyuan_started_after}" ]]; then
-    echo "   ℹ️  hermes-daoyuan 已在本次 up 中创建/重建，cron 配置随启动生效"
+  _hermes_started_after="$(docker inspect hermes --format '{{.State.StartedAt}}' 2>/dev/null || true)"
+  if [[ "${_hermes_started_before}" != "${_hermes_started_after}" ]]; then
+    echo "   ℹ️  hermes 已在本次 up 中创建/重建，cron 配置随启动生效"
   else
-    echo "🔄 道元 cron.wrap_response 有变更，重启 hermes-daoyuan 使其生效..."
-    if docker compose restart hermes-daoyuan >/dev/null 2>&1; then
-      echo "   ✅ hermes-daoyuan 已重启"
+    echo "🔄 道元 cron.wrap_response 有变更，重启 hermes 使其生效..."
+    if docker compose restart hermes >/dev/null 2>&1; then
+      echo "   ✅ hermes 已重启"
     else
-      echo "   ⚠️  hermes-daoyuan 重启失败，请手动执行: docker compose restart hermes-daoyuan"
+      echo "   ⚠️  hermes 重启失败，请手动执行: docker compose restart hermes"
     fi
   fi
 fi
@@ -1034,8 +1032,8 @@ if [[ "${PQ_SKILL_CHANGED}" == "true" ]]; then
   _daoyuan_pq_changed=true
 fi
 if [[ "${_mylibrary_busy}" != true && "${_hermes_auth_changed}" != "true" && "${_daoyuan_pq_changed}" == "true" ]]; then
-  restart_hermes_for_mcp hermes-daoyuan "written:paper-queue" \
-    "${_daoyuan_started_before}" "道元"
+  restart_hermes_for_mcp hermes "written:paper-queue" \
+    "${_hermes_started_before}" "道元"
 fi
 
 # This covers all gateway restart hooks as well as the initial Compose up.
@@ -1207,9 +1205,9 @@ MORNING_BRIEFING_PROMPT_EOF
         MONITORING_GROUP_CHAT_ID="$(grep '^MONITORING_DIGEST_GROUP_CHAT_ID=' "${REPO_ROOT}/.env" 2>/dev/null | cut -d'=' -f2- | sed 's/^[[:space:]]*//; s/[[:space:]]*$//' || true)"
         if [[ -n "${MONITORING_GROUP_CHAT_ID}" ]]; then
           if [[ "${CODER_MCP_STATUS}" != failed* && "${CODER_MCP_STATUS}" != conflict* && "${CODER_MCP_STATUS}" != removed* ]]; then
-            EXISTING_CODER=$(docker compose exec -T hermes-coder "${HERMES_BIN}" -p coder cron list 2>/dev/null | grep -c "server-monitoring-digest" || true)
+            EXISTING_CODER=$(docker compose exec -T hermes "${HERMES_BIN}" -p coder cron list 2>/dev/null | grep -c "server-monitoring-digest" || true)
             if [ "${EXISTING_CODER:-0}" -lt 1 ]; then
-              docker compose exec -T hermes-coder "${HERMES_BIN}" -p coder cron create \
+              docker compose exec -T hermes "${HERMES_BIN}" -p coder cron create \
                 "30 0 * * *" \
                 "${MONITORING_DIGEST_PROMPT}" \
                 --deliver "feishu:${MONITORING_GROUP_CHAT_ID}" \
@@ -1325,7 +1323,7 @@ remove_daoyuan_script_cron() {
   if [[ -z "$(daoyuan_cron_job_id "${name}")" ]]; then
     return 0
   fi
-  docker compose exec -T hermes-daoyuan "${HERMES_BIN}" -p daoyuan cron remove "${name}" 2>/dev/null && \
+  docker compose exec -T hermes "${HERMES_BIN}" -p daoyuan cron remove "${name}" 2>/dev/null && \
     echo "   🗑️  ${name} cron job 已移除（配置已停用）" || \
     echo "   ⚠️  ${name} cron job 移除失败"
 }
@@ -1337,7 +1335,7 @@ ensure_daoyuan_script_cron() {
   job_id="$(daoyuan_cron_job_id "${name}")"
 
   if [[ -z "${job_id}" ]]; then
-    docker compose exec -T hermes-daoyuan "${HERMES_BIN}" -p daoyuan cron create \
+    docker compose exec -T hermes "${HERMES_BIN}" -p daoyuan cron create \
       "${schedule}" \
       --script "${script}" \
       --no-agent \
@@ -1380,7 +1378,7 @@ PY
     ok)
       echo "   📋 ${name} cron job 已存在且配置一致，跳过" ;;
     drift)
-      docker compose exec -T hermes-daoyuan "${HERMES_BIN}" -p daoyuan cron edit "${job_id}" \
+      docker compose exec -T hermes "${HERMES_BIN}" -p daoyuan cron edit "${job_id}" \
         --schedule "${schedule}" \
         --script "${script}" \
         --no-agent \
@@ -1411,14 +1409,14 @@ elif [[ "${DAILYINFO_CONFIGURED}" != "true" && "${PAPER_QUEUE_CONFIGURED}" != "t
 else
   DAOYUAN_READY=false
   for _ in $(seq 1 15); do
-    if docker compose ps hermes-daoyuan 2>/dev/null | grep -q 'Up'; then
+    if docker compose ps hermes 2>/dev/null | grep -q 'Up'; then
       DAOYUAN_READY=true
       break
     fi
     sleep 2
   done
   if [[ "${DAOYUAN_READY}" != "true" ]]; then
-    echo "   ⚠️  hermes-daoyuan 未就绪，跳过道元 cron job 注册"
+    echo "   ⚠️  hermes 未就绪，跳过道元 cron job 注册"
   else
     if [[ "${DAILYINFO_CONFIGURED}" != "true" ]]; then
       echo "   ⚠️  DAILYINFO_MCP_URL/KEY 未配置，跳过 dailyinfo-digest 注册"

@@ -58,6 +58,15 @@ if [[ ! -f "${KUMA_DB}" ]]; then
     fi
 fi
 
+# ── 先停 Kuma 再碰 DB：跨 VM 读 WAL 库也会损坏 ──────────────────
+# kuma.db 是容器内 WAL 库；宿主 sqlite3（另一个 VM）即使只做 quick_check /
+# SELECT，也可能破坏共享内存状态（2026-12-23 实测：恢复后从宿主 quick_check
+# 一次，8 分钟后 SQLITE_CORRUPT）。所以先停容器，所有查询/写入都在停服后做；
+# 结束或中途失败均由 trap 拉起。
+log "   ⏸  停止 Uptime Kuma（避免宿主 sqlite3 与容器并发访问 WAL 库）..."
+docker compose stop uptime-kuma >/dev/null 2>&1 || true
+trap 'docker compose start uptime-kuma >/dev/null 2>&1 || true' EXIT
+
 # ── 写库前完整性硬闸 ──────────────────────────────────────────
 # 坏库上继续 INSERT/UPDATE 只会让恢复更难；先 quick_check，失败直接退出。
 DB_CHECK="$(sqlite3 -cmd ".timeout 5000" "${KUMA_DB}" "PRAGMA quick_check;" 2>&1 || true)"
@@ -81,15 +90,6 @@ fi
 USER_ID=$(sqlite3 "${KUMA_DB}" "SELECT id FROM user ORDER BY id LIMIT 1;")
 
 log "   👤 管理员用户 ID: ${USER_ID}"
-
-# ── 写库前必须停掉 Kuma ────────────────────────────────────────
-# sqlite3 CLI 与 Kuma 的 better-sqlite3 并发写同一个 WAL 库会损坏 b-tree：
-# 2026-11-08 实测 monitor 表出现重复页引用（integrity_check 报
-# "2nd reference to page"），Kuma 随后所有 monitor 查询都 SQLITE_CORRUPT。
-# 所以顺序固定为：停 → 写 → 起；中途失败由 trap 兜底拉起。
-log "   ⏸  停止 Uptime Kuma（避免并发写 SQLite）..."
-docker compose stop uptime-kuma >/dev/null 2>&1 || true
-trap 'docker compose start uptime-kuma >/dev/null 2>&1 || true' EXIT
 
 # ── 确保 docker_host 条目存在 ─────────────────────────────────
 DOCKER_HOST_EXISTS=$(sqlite3 "${KUMA_DB}" "SELECT COUNT(*) FROM docker_host WHERE docker_type='socket' AND docker_daemon='/var/run/docker.sock';")

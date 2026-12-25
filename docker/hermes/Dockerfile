@@ -259,8 +259,44 @@ RUN apt-get update && \
       node "$(npm root -g)/dingtalk-workspace-cli/install.js" && \
     rm -rf /tmp/dws-npm-home /tmp/dws-npm-cache && \
     apt-get purge -y unzip && apt-get autoremove -y && rm -rf /var/lib/apt/lists/* && \
-    mkdir -p /opt/dws-config && chown hermes:hermes /opt/dws-config && \
-    HOME=/tmp/dws-verify dws --version && rm -rf /tmp/dws-verify
+    mkdir -p /opt/dws-config && chown hermes:hermes /opt/dws-config
+
+# ── Profile capability gate (multiplex soft isolation) ──────
+# Real binaries live under /usr/local/libexec/hermes-real. PATH keeps thin
+# wrappers that exec profile-gate.sh, which keys off HERMES_HOME.
+# dws is an npm symlink into dingtalk-workspace-cli; resolve it to the real
+# .js so node still finds vendor/dws next to the package, then wrap PATH.
+COPY profile-gate.sh /opt/hermes/profile-gate.sh
+RUN chmod +x /opt/hermes/profile-gate.sh && \
+    mkdir -p /usr/local/libexec/hermes-real && \
+    mv /usr/local/bin/himalaya /usr/local/libexec/hermes-real/himalaya && \
+    mv /usr/local/bin/ortie /usr/local/libexec/hermes-real/ortie && \
+    mv /usr/bin/rclone /usr/local/libexec/hermes-real/rclone && \
+    dws_real="$(readlink -f /usr/local/bin/dws)" && \
+    ln -sfn "$dws_real" /usr/local/libexec/hermes-real/dws && \
+    rm -f /usr/local/bin/dws && \
+    printf '%s\n' '#!/bin/sh' 'exec /opt/hermes/profile-gate.sh himalaya "$@"' \
+      > /usr/local/bin/himalaya && \
+    printf '%s\n' '#!/bin/sh' 'exec /opt/hermes/profile-gate.sh ortie "$@"' \
+      > /usr/local/bin/ortie && \
+    printf '%s\n' '#!/bin/sh' 'exec /opt/hermes/profile-gate.sh rclone "$@"' \
+      > /usr/bin/rclone && \
+    printf '%s\n' '#!/bin/sh' 'exec /opt/hermes/profile-gate.sh dws "$@"' \
+      > /usr/local/bin/dws && \
+    chmod +x /usr/local/bin/himalaya /usr/local/bin/ortie /usr/bin/rclone \
+      /usr/local/bin/dws /usr/local/libexec/hermes-real/himalaya \
+      /usr/local/libexec/hermes-real/ortie /usr/local/libexec/hermes-real/rclone \
+      /usr/local/libexec/hermes-real/dws && \
+    test -x /usr/local/libexec/hermes-real/himalaya && \
+    test -x /usr/local/libexec/hermes-real/ortie && \
+    test -x /usr/local/libexec/hermes-real/rclone && \
+    test -x /usr/local/libexec/hermes-real/dws && \
+    test -x /usr/local/bin/himalaya && \
+    test -x /usr/local/bin/ortie && \
+    test -x /usr/bin/rclone && \
+    test -x /usr/local/bin/dws && \
+    HERMES_HOME=/opt/data HOME=/tmp/dws-verify dws --version && \
+    rm -rf /tmp/dws-verify
 
 # ── Entrypoint wrapper ──────────────────────────────────────
 # gh expects config at $HOME/.config/gh/ (= /opt/data/.config/gh/)

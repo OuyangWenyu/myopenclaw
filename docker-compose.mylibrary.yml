@@ -1,7 +1,7 @@
 # Optional overlay, after scripts/mylibrary.py prepare verifies the local services.
 # Keep the generated agents and their shared network unchanged.
 services:
-  hermes-daoyuan:
+  hermes:
     networks: [library_access]
     labels:
       ai.myopenclaw.mylibrary-client: "${MYLIBRARY_CLIENT_STAMP:-disabled}"

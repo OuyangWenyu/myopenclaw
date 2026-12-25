@@ -246,9 +246,26 @@ def test_real_manifests_list_the_four_services_once() -> None:
     by_service = {agent["service"]: agent for _, agent in agents}
     assert "profile" not in by_service["hermes"]
     assert by_service["hermes-coder"]["profile"] == "coder"
-    assert "kanban-off" not in by_service["hermes-coder"]["bundles"]
+    # D3 revised (2026-12-24): dispatcher moves to hermes root gateway.
+    # hermes must NOT carry the kanban-off bundle (dispatch stays on by default).
+    # hermes-coder/daoyuan/finance must carry it (dispatch explicitly disabled).
+    assert "kanban-off" not in by_service["hermes"]["bundles"], (
+        "hermes must not include the kanban-off bundle after D3 revised; "
+        "removing it lets the hermes root gateway run the dispatch loop"
+    )
+    hermes_env = dict(render_agents.resolve_env(base, by_service["hermes"]))
+    assert "HERMES_KANBAN_DISPATCH_IN_GATEWAY" not in hermes_env, (
+        "hermes env must not contain HERMES_KANBAN_DISPATCH_IN_GATEWAY after D3 revised; "
+        "the disable flag must be absent so Hermes default (dispatch on) applies"
+    )
+    assert "kanban-off" in by_service["hermes-coder"]["bundles"], (
+        "hermes-coder must include the kanban-off bundle after D3 revised; "
+        "the coder container runs sleep infinity and must not compete for the dispatch lock"
+    )
     coder_env = dict(render_agents.resolve_env(base, by_service["hermes-coder"]))
-    assert "HERMES_KANBAN_DISPATCH_IN_GATEWAY" not in coder_env
+    assert (
+        coder_env.get("HERMES_KANBAN_DISPATCH_IN_GATEWAY") == "0"
+    ), "hermes-coder env must set HERMES_KANBAN_DISPATCH_IN_GATEWAY=0 after D3 revised"
     assert by_service["hermes"]["mcp"] == ["server-monitoring"]
     assert by_service["hermes-coder"]["mcp"] == ["server-monitoring"]
     assert "mcp" not in by_service["hermes-finance"]
@@ -431,8 +448,15 @@ def test_rendered_environment_is_a_string_list() -> None:
     assert isinstance(env, list)
     assert all(isinstance(item, str) and "=" in item for item in env)
     assert "GLM_API_KEY=${GLM_API_KEY:-}" in env
-    assert "HERMES_KANBAN_DISPATCH_IN_GATEWAY=0" in env
+    # D3 revised (2026-12-24): hermes is the dispatcher; it must NOT carry the
+    # disable flag.  hermes-coder must carry it (coder runs sleep infinity now).
+    assert "HERMES_KANBAN_DISPATCH_IN_GATEWAY=0" not in env, (
+        "hermes rendered env must not contain HERMES_KANBAN_DISPATCH_IN_GATEWAY=0; "
+        "remove the kanban-off bundle from default.yaml (D3 revised)"
+    )
     assert (
-        "HERMES_KANBAN_DISPATCH_IN_GATEWAY=0"
-        not in services["hermes-coder"]["environment"]
+        "HERMES_KANBAN_DISPATCH_IN_GATEWAY=0" in services["hermes-coder"]["environment"]
+    ), (
+        "hermes-coder rendered env must contain HERMES_KANBAN_DISPATCH_IN_GATEWAY=0; "
+        "add the kanban-off bundle to coder.yaml (D3 revised)"
     )

@@ -11,7 +11,7 @@
 | `publish` | 增加新建主题、链接和附件归档 | 独立发布授权，停用旧写入口 |
 | `video` | 增加视频任务和快读卡 | 独立任务盘，视频还需要模型授权 |
 
-只给 `hermes-daoyuan` 增加 `mylibrary-read-<实例标识>_access` 内网。客户端只访问 `https://mylibrary:8766`，宿主不开放端口。共享的 `~/.hermes` 中只添加道元的技能链接。客户端目录只读挂载，启动时复制到道元私有的 2 MiB 内存盘，凭据只允许运行用户读取。其他 Agent 不增加挂载或网络。道元无法通过此接入直接访问发布凭据、Worker 网络或 Docker socket。
+道元聊天由 `hermes` 根网关按 daoyuan profile 服务，所以只给 `hermes` 增加 `mylibrary-read-<实例标识>_access` 内网。`hermes-daoyuan` 只 `sleep infinity`，不挂这个接入。客户端只访问 `https://mylibrary:8766`，宿主不开放端口。共享的 `~/.hermes` 中只添加道元的技能链接。客户端目录只读挂载，启动时复制到 2 MiB 内存盘，凭据只允许运行用户读取。兄弟容器不增加挂载或网络。同一 `hermes` 容器里的其他 profile 与道元共享文件系统，这是 multiplex 的既有软隔离边界。道元无法通过此接入直接访问发布凭据、Worker 网络或 Docker socket。
 
 ## 先用样例验证
 

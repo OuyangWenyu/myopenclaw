@@ -135,17 +135,16 @@ DAOYUAN_FEISHU_DM_CHAT_ID=oc_...   # 用 hermes -p daoyuan send --list feishu �
 
 ```bash
 # 只打印，不投递
-docker compose exec -T hermes-daoyuan /opt/hermes/.venv/bin/python \
-  /opt/data/profiles/daoyuan/scripts/dailyinfo_digest.py --date 2026-11-08 | head -40
+docker compose exec -T hermes sh -lc 'set -a; . /opt/data/profiles/daoyuan/.env; set +a; /opt/hermes/.venv/bin/python /opt/data/profiles/daoyuan/scripts/dailyinfo_digest.py --date 2026-11-08' | head -40
 
 # 真实投递一次（会发到私聊）
-docker compose exec -T hermes-daoyuan /opt/hermes/.venv/bin/hermes -p daoyuan \
+docker compose exec -T hermes /opt/hermes/.venv/bin/hermes -p daoyuan \
   cron run dailyinfo-digest
-docker compose exec -T hermes-daoyuan /opt/hermes/.venv/bin/hermes -p daoyuan \
+docker compose exec -T hermes /opt/hermes/.venv/bin/hermes -p daoyuan \
   cron runs dailyinfo-digest --limit 3
 
 # 关闭 / 删除
-docker compose exec -T hermes-daoyuan /opt/hermes/.venv/bin/hermes -p daoyuan \
+docker compose exec -T hermes /opt/hermes/.venv/bin/hermes -p daoyuan \
   cron remove dailyinfo-digest
 ```
 
@@ -202,7 +201,7 @@ docker compose exec scheduler python -m scripts.scheduler status
 docker compose exec scheduler python -m scripts.scheduler healthcheck
 
 # 道元
-docker compose -f ~/code/myopenclaw/docker-compose.yml exec hermes-daoyuan \
+docker compose -f ~/code/myopenclaw/docker-compose.yml exec hermes \
   /opt/hermes/.venv/bin/hermes -p daoyuan mcp test dailyinfo
 
 # 虾酱

@@ -58,7 +58,7 @@ finance profile 使用独立的飞书应用（`FINANCE_FEISHU_APP_ID/SECRET`）�
 
 ## Discord（爱码士 coder）
 
-hermes-coder 通过 Discord Bot 接入，与 OpenClaw（虾酱）的 Discord Bot 是**独立的两套**。
+爱码士通过 Discord Bot 接入，连接由 `hermes` 根网关按 coder profile 维持。`hermes-coder` 只 `sleep infinity`。这与 OpenClaw（虾酱）的 Discord Bot 是**独立的两套**。
 
 ### 访问控制
 
@@ -74,9 +74,9 @@ hermes-coder 通过 Discord Bot 接入，与 OpenClaw（虾酱）的 Discord Bot
    - Bot Permissions: `Send Messages`、`Read Message History`、`Attach Files`、`Use Slash Commands`
    - 用生成的 URL 把 Bot 邀请到目标服务器
 5. 在项目 `.env` 中设置 `DISCORD_BOT_TOKEN=<token>`
-6. `docker compose up -d hermes-coder`
+6. `docker compose up -d hermes hermes-coder`
 
-环境变量（`docker-compose.yml` 中 `hermes-coder` 的 environment 段）：
+coder profile 的 `.env` 需要 `DISCORD_BOT_TOKEN`。容器级变量仍写在 `hermes-coder` 的 environment 段，但真正连 Discord 的是 `hermes` 根网关：
 
 | 变量 | 说明 |
 |------|------|
@@ -86,7 +86,7 @@ hermes-coder 通过 Discord Bot 接入，与 OpenClaw（虾酱）的 Discord Bot
 
 ### 网络注意事项
 
-Discord 网关 (`gateway.discord.gg`) 在国内可能间歇性 DNS 解析失败。若日志中出现 `Temporary failure in name resolution` 或 `PrivilegedIntentsRequired`，重启容器即可（`docker compose restart hermes-coder`）。若频繁失败，需检查 DNS 或代理设置。
+Discord 网关 (`gateway.discord.gg`) 在国内可能间歇性 DNS 解析失败。若日志中出现 `Temporary failure in name resolution` 或 `PrivilegedIntentsRequired`，重启根网关容器即可（`docker compose restart hermes`）。重启 `hermes-coder` 不会重连 Discord。若频繁失败，需检查 DNS 或代理设置。
 
 ## coder profile 模型
 
@@ -96,7 +96,7 @@ Discord 网关 (`gateway.discord.gg`) 在国内可能间歇性 DNS 解析失败�
 > 1. **finance 一个兜底都没配** —— `fallback_providers: []` 且没有 `fallback_model`，而守卫的 `LIVE_CONFIGS` 只列了 default/coder/daoyuan 三份，等于那份配置没人看。现在 `tests/test_hermes_fallback_glm.py` 覆盖 **四份**，`scripts/ensure_hermes_model.py` 每次 `start.sh` 都会幂等补齐 `fallback_providers` / `fallback_model` / `agent.reasoning_overrides`（三者都只在缺失或等于 canonical 时改写，操作者手选的别的兜底或档位原样保留）。
 > 2. **三个「配好了」的 profile 其实也是空转的** —— 容器里没有 zai 的钥匙，`hermes` 会直接说 `No usable credentials found for provider 'zai'. Set GLM_API_KEY, ZAI_API_KEY, Z_AI_API_KEY.`。现在 compose 给四个 hermes 容器注入 `GLM_API_KEY=${GLM_API_KEY:-}`（复用 `.env` 里那把智谱 key），由 `tests/test_model_ids.py::TestFallbackModel` 钉住。
 >
-> 同源的另一类坑（飞书长连接被别的 profile 的游荡抢走，表现为「完全没反应、日志无错」）见 [Hermes 拓扑 · 网关隔离](hermes-topology.md#网关隔离一个容器一个网关)。
+> 同源的另一类坑（飞书长连接被别的 profile 的游荡抢走，表现为「完全没反应、日志无错」）见 [Hermes 拓扑 · 网关归属](hermes-topology.md#网关归属一个根网关服务四个-profile)。
 >
 > 顺带一条与模型无关但同一条链上的坑：**长截图会超 DeepSeek 的视觉尺寸上限**（实测 1220×24948 被拒、缩到最长边 8000px 即通过），而 DeepSeek 的报错文案是 "You have uploaded an unsupported image"（不含任何尺寸词汇）⇒ 上游分类器判成不可重试的 `format_error`，直接回「model provider failed」。构建期补丁 `docker/hermes/patch-image-limit.py` 把这句话归一到 `image_too_large`，走上游自带的「缩图重试一次」。
 

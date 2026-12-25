@@ -101,12 +101,13 @@ MONITORING_DIGEST_GROUP_CHAT_ID=oc_xxx   # 爱码士推送的预报系统群；�
 
 # 3. 两个 profile 各自验证（最终判据）
 docker compose exec -T hermes /opt/hermes/.venv/bin/hermes mcp test server-monitoring
-docker compose exec -T hermes-coder /opt/hermes/.venv/bin/hermes -p coder mcp test server-monitoring
+docker compose exec -T hermes /opt/hermes/.venv/bin/hermes -p coder mcp test server-monitoring
 
 # 4. 手动触发日报（会真实投递：爱玛士私聊 / 爱码士预报系统群）
 #    job id 用 hermes cron list / hermes -p coder cron list 查
+#    聊天与 cron 都由 hermes 根网关执行；hermes-coder 只 sleep infinity
 docker compose exec -T hermes /opt/hermes/.venv/bin/hermes cron run <default-job-id>
-docker compose exec -T hermes-coder /opt/hermes/.venv/bin/hermes -p coder cron run <coder-job-id>
+docker compose exec -T hermes /opt/hermes/.venv/bin/hermes -p coder cron run <coder-job-id>
 ```
 
 ### 天一（可选，仅按需查询；日报默认 off）
@@ -191,8 +192,8 @@ Hermes 两个 profile 的 MCP 条目由 `scripts/ensure_hermes_server_monitoring
 
 | profile | 投递 | 配置 |
 |---|---|---|
-| 爱玛士（hermes） | 飞书私聊（`DELIVER` = `LARK_USER_OPEN_ID` / `FEISHU_HOME_CHANNEL`） | `SERVER_MONITORING_MCP_URL` + `SERVER_MONITORING_MCP_TOKEN` |
-| 爱码士（hermes-coder） | 预报系统群 | `MONITORING_DIGEST_GROUP_CHAT_ID`（`oc_` 开头；爱码士应用必须在群内） |
+| 爱玛士（hermes 根网关，default profile） | 飞书私聊（`DELIVER` = `LARK_USER_OPEN_ID` / `FEISHU_HOME_CHANNEL`） | `SERVER_MONITORING_MCP_URL` + `SERVER_MONITORING_MCP_TOKEN` |
+| 爱码士（hermes 根网关，coder profile） | 预报系统群 | `MONITORING_DIGEST_GROUP_CHAT_ID`（`oc_` 开头；爱码士应用必须在群内） |
 
 两条 job 各自跑独立 agent 回合，内容相近但不保证逐字一致；各有自己的
 `delivery_outcome`。`MONITORING_DIGEST_GROUP_CHAT_ID` 留空 = 不注册群日报（私聊日报不受影响）。

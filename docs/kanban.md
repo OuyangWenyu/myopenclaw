@@ -24,7 +24,7 @@ docker compose exec hermes /opt/hermes/.venv/bin/hermes tools enable --platform 
 | **卡 task** | 一行数据：标题 + body + 状态 + `assignee` + 评论线程 + 若干次 run |
 | **状态** | `triage → todo → ready → running → blocked / review → done`（另有 `scheduled` 表示等时间而非等人） |
 | **assignee** | **profile 名**（`coder`、`daoyuan`、`finance`），不是模型名。一张卡一次只归一个身份 |
-| **dispatcher** | 常驻在网关里的循环，默认 60 秒扫一次：回收超时 claim → `todo` 转 `ready` → 原子抢占 → **spawn 一个 OS 进程** `hermes -p <assignee> … chat -q work kanban task t_x` |
+| **dispatcher** | 常驻在 `hermes` 根网关里的循环，默认 60 秒扫一次：回收超时 claim → `todo` 转 `ready` → 原子抢占 → 在同一个容器里拉起 worker。worker 只把卡交给本机回环上的 profile owner，真正执行发生在根网关容器内 |
 | **workspace** | `scratch`（默认，跑完即删）/ `dir:<路径>` / `worktree[:路径]`（git 分支） |
 | **run** | 一次执行尝试。一张卡可以有多轮 run（被打回、换人重做） |
 | **交接** | 靠**评论线程**：worker 重新被调度时会把整条评论读进上下文 |
@@ -53,8 +53,8 @@ hermes kanban notify-subscribe <task_id> --platform feishu --chat-id <oc_…> \
 
 1. **卡里必须写明产物的绝对路径**。默认 `scratch` workspace 跑完就删，worker 的"临时目录"不会留下来。写 `/opt/data/tmp/xxx.md` 这种。
 2. **报问题的人和修问题的人不是同一身份**。`default`（爱玛士）握着 server-monitoring / aisecretary 等 MCP，真正干活的 `coder` 有另一套。所以**卡里必须自带证据**（报错原文、容器名、时间戳），worker 无法借用你的上下文。
-3. **一个容器一个 dispatcher**。别为了"让 coder 的网关起来"在 `hermes` 容器里 `s6-svc -u /run/service/gateway-coder`——那会和 `hermes-coder` 容器里的同名网关**抢同一个 profile、同一条飞书连接**，出现重复回复和 `gateway_state.json` 双写。（网关隔离本身怎么维持、出现「某 bot 完全没反应」怎么定位，见 [Hermes 拓扑](hermes-topology.md#网关隔离一个容器一个网关)。）
-4. **worker 继承的是派发容器的挂载与环境变量**，不是 assignee 的。这就是下一节那条约定存在的原因。
+3. **只有 `hermes` 根网关跑 dispatcher**。别为了"让 coder 的网关起来"在兄弟容器里再起一个网关——v0.23 一个 `HERMES_HOME` 只该有一个 multiplex 根网关，重复启动会抢同一个 profile 和同一条飞书连接，出现重复回复和 `gateway_state.json` 双写。（根网关怎么确认、出现「某 bot 完全没反应」怎么定位，见 [Hermes 拓扑](hermes-topology.md#网关归属一个根网关服务四个-profile)。）
+4. **worker 跑在派发容器 `hermes` 里**，与聊天回合同一套 `profile-gate.sh` 软隔离。profile 密钥仍来自各 profile。这就是下一节那条约定存在的原因。
 
 ## 角色归角色，机制归机制
 
@@ -67,70 +67,61 @@ hermes kanban notify-subscribe <task_id> --platform feishu --chat-id <oc_…> \
 | | 总管（`default` / 爱玛士） | 派发执行器 |
 |---|---|---|
 | 干什么 | 拆活、建卡、指派、验收、答疑 | 扫板、抢占、spawn worker |
-| 在哪 | `hermes` 容器（爱玛士自己的网关） | 跟"工人要在哪个车间干活"走 |
-| 受什么约束 | 无 | worker 是它的子进程，**继承它的挂载与环境变量** |
+| 在哪 | `hermes` 容器（根 multiplex 网关） | 同一 `hermes` 根网关内的循环 |
+| 受什么约束 | 无 | worker 是它的子进程，跑在 `hermes` 容器里 |
 
-### 为什么工头不在总管容器里
+### 为什么工头必须在根网关容器里
 
-因为 worker 是 dispatcher 的 `subprocess`，只可能在 dispatcher 所在的容器里跑。两个容器的能力差集决定了工头该放哪：
+v0.23 的看板 worker 只向本机回环上的 profile owner 提交任务。根网关的 API 只绑在 `hermes` 容器的 `127.0.0.1`，所以 worker 必须和根网关在同一个容器里，否则交接会 connection refused。`hermes-coder` 不再跑 `kanban daemon`，只 `sleep infinity` 待命，方便 exec/debug。
 
-| 能力 | `hermes`（总管） | `hermes-coder` |
-|---|---|---|
-| 真邮箱配置 / token | ✅ 有 | ❌ 空卷遮蔽 |
-| OneDrive token（`/opt/onedrive`） | ✅ 有 | ❌ 无 |
-| gitcode 配置（`/opt/gitcode-config`） | ❌ 无（token 仍在 env） | ✅ 有 |
-| gh / opencode / lark / Zotero / myagentdata / aisecretary skills | ✅ | ✅ |
+看板 worker 与聊天回合使用同一套 `profile-gate.sh` 软隔离：按 `HERMES_HOME` 判定当前 profile，非默认身份拿不到邮箱 / OneDrive / 钉钉能力。profile 密钥仍来自各 profile 自己的配置。
 
-把工头放在总管容器里，`coder` 的 worker 就会读到爱玛士的邮箱凭据和 OneDrive token —— 那会破掉仓库刻意维持的"邮箱仅爱玛士可用"隔离（`docs/email.md`）。放在 `hermes-coder`，worker 拿得到干活要的工具、拿不到不该拿的钥匙（代价只是 gitcode 配置目录；`GITCODE_TOKEN` 在两边 env 里都有）。
-
-所以 `docker-compose.yml` 里除 `hermes-coder` 外的三个容器都设了：
+所以 `docker-compose.yml` 里 `hermes-coder`、`hermes-daoyuan`、`hermes-finance` 都设了：
 
 ```yaml
 - HERMES_KANBAN_DISPATCH_IN_GATEWAY=0
 ```
 
-**这不是让 coder 当老板**，是让"工头"待在正确的车间。爱玛士照旧建卡派活 —— 它建完卡，最长 60 秒后由 `hermes-coder` 里的循环接手。
+`hermes` 根网关**不设**这个变量，走 Hermes 默认（派发开启）。爱玛士照旧建卡派活 —— 它建完卡，最长 60 秒后由根网关里的循环接手。
 
-> 另一条实测记录：改之前是 `hermes-finance` 抢到了派发锁。finance/daoyuan **没有** `SERVER_MONITORING_MCP_URL` 等凭据（`tests/test_hermes_server_monitoring_wiring.py` 刻意钉着"其它 profile 不该收到它"），于是给 `coder` 的卡会在 finance 容器里跑、MCP 展开成空 URL —— 这就是"同一张卡时好时坏"的来源。
-
-守卫：`tests/test_hermes_kanban_wiring.py`（断言恰好一个容器开着派发，且是 `hermes-coder`）。
+守卫：`tests/test_hermes_kanban_wiring.py`（断言恰好一个容器开着派发，且是 `hermes` 根网关）。
 
 ### 当前只有一个工人身份
 
-工人继承的是 `hermes-coder` 容器，所以**今天只有 `coder` 适合当 assignee**。给 `daoyuan` 派活会跑在 coder 容器里，缺 `PAPER_QUEUE_DAOYUAN_TOKEN` / `DAILYINFO_MCP_KEY` 等 env（zotero 这种无 token 的网络 MCP 反而可用）；给 `finance` 同理。
+工人跑在 `hermes` 容器里，profile 密钥仍来自各 profile。**今天只有 `coder` 适合当 assignee** 仍是业主的选择，不是因为工人还落在 coder 容器。
 
 > **2026-11-12 决定（业主）：暂时保持"单工人 = coder"，不扩。**
-> 理由是当前 95% 值得排队的活都是 coder 的，为此付出隔离代价不划算。
+> 理由是当前 95% 值得排队的活都是 coder 的。
 > **这不是待修的缺陷，是明确的选择** —— 除非出现"必须由 daoyuan/finance 身份做、且超过 10 分钟、要留痕"的活（累计 ≥3 次），否则不要动它。
 > 真要扩有三条路：① 凭据下沉到 `~/.hermes/profiles/<p>/.env`（`override=True`，单派发器即可派多身份；代价是凭据落在共享卷上）；② 把四个 gateway 收回一个容器（最接近官方，但容器级隔离全没了）；③ 新建只装工人凭据的容器（保留 boss/worker 隔离，工人间凭据互通）。
 
 ### 兜底
 
-`hermes-coder` 停机时**不会有**自动派发。手动推一轮（注意：从哪个容器跑，worker 就落在哪个容器）：
+`hermes` 根网关停机时**不会有**自动派发。手动推一轮（必须在 `hermes` 容器里跑，worker 才会落在根网关旁边）：
 
 ```bash
-docker compose exec hermes-coder /opt/hermes/.venv/bin/hermes kanban dispatch
+docker compose exec hermes /opt/hermes/.venv/bin/hermes kanban dispatch
 ```
 
-> ⚠️ 在 `hermes-coder` 容器里用 CLI 建卡时，可能会打一句 `No gateway is running — the task will sit in 'ready'`。**这是误报**：该探测按 `HERMES_HOME`（这里是 `/opt/data` 根 profile）找 `gateway_state.json`，而 coder 的网关写在 `profiles/coder/` 下。卡的创建与派发都正常（实测 60s 内被 `pid 558` 认领）。
+> ⚠️ 在兄弟容器里用 CLI 建卡时，可能会打一句 `No gateway is running — the task will sit in 'ready'`。**这是误报**：根网关写在 `hermes` 容器的 `gateway_state.json`。卡的创建本身正常；真正派发要等 `hermes` 根网关里的循环接手。
 
 ## 排障
 
 | 症状 | 先看什么 |
 |---|---|
-| 卡在 `ready` 一直不动 | 谁在派发：`grep -i "dispatcher" ~/.hermes/profiles/*/logs/gateway.log` 里的 `holding singleton dispatcher lock` / `will NOT dispatch`；再看 `docker compose ps hermes-coder` |
+| 卡在 `ready` 一直不动 | 谁在派发：`grep -i "dispatcher" ~/.hermes/profiles/*/logs/gateway.log` 里的 `holding singleton dispatcher lock` / `will NOT dispatch`；再看 `docker compose ps hermes` |
 | 卡 `blocked` 且带 `Auto-blocked` | 连续 2 次 spawn 失败（`failure_limit=2`）触发熔断。看 `hermes kanban log <id>` 找真正的报错，修完 `unblock` |
 | 卡 `done` 但产物不见了 | 用了 `scratch` workspace。产物必须写在 db 外面（`/opt/data/…`） |
-| worker 说某个 MCP 连不上 | worker 落在了没有该凭据的容器。确认派发者是 `hermes-coder` |
-| 飞书里同一个 bot 回两遍 | 有重复网关：`docker compose exec hermes /command/s6-svstat /run/service/gateway-coder` 应显示 `down` |
+| worker 说某个 MCP 连不上 | worker 落在了没有该凭据的容器。确认派发者是 `hermes` 根网关 |
+| 飞书里同一个 bot 回两遍 | 有重复网关：兄弟容器不应再跑 `gateway run` |
 | 想看 worker 干了什么 | `hermes kanban log <id>`（工具流）/ `hermes kanban show <id>`（评论与 run）/ `~/.hermes/kanban/logs/<id>.log` |
 
 常用巡检：
 
 ```bash
-docker compose exec hermes-coder /opt/hermes/.venv/bin/hermes kanban stats      # 各状态计数 + 最老 ready 年龄
-docker compose exec hermes-coder /opt/hermes/.venv/bin/hermes kanban list
-docker compose exec hermes-coder /opt/hermes/.venv/bin/hermes kanban diagnostics
+docker compose exec hermes /opt/hermes/.venv/bin/hermes kanban stats      # 各状态计数 + 最老 ready 年龄
+docker compose exec hermes /opt/hermes/.venv/bin/hermes kanban list
+docker compose exec hermes /opt/hermes/.venv/bin/hermes kanban diagnostics
 ```
 
 ## 网页看板

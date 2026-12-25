@@ -8,10 +8,10 @@ myopenclaw 由主栈 16 个 Docker 服务 + zhixun 独立栈（默认 1 个 bot�
 
 | 服务 | 镜像 | 端口 | 说明 |
 |------|------|------|------|
-| hermes | 自建（基于 `nousresearch/hermes-agent:latest`） | 8642 | Hermes gateway，默认 profile（爱玛士，`deepseek-flash` 多模态）；接入 team server-monitoring MCP，每日 08:30 服务器日报 → 飞书私聊 |
-| hermes-coder | 同 hermes 镜像 | 8643 | 爱码士，coder profile，飞书+Discord 双通道（`deepseek-flash`）；接入 team server-monitoring MCP，每日 08:30 服务器日报 → 预报系统群 |
-| hermes-daoyuan | 同 hermes 镜像 | 8645 | 道元·文献学者，daoyuan profile，**仅指定用户可用**（`FEISHU_GROUP_POLICY=allowlist` + `FEISHU_ALLOWED_USERS`；群聊仅 @；留空是 pairing 模式）；接入 paper-queue MCP |
-| hermes-finance | 同 hermes 镜像 | 8644 | 财经助手，finance profile |
+| hermes | 自建（基于 `nousresearch/hermes-agent:latest`） | 8642 | multiplex 根网关，同时服务爱玛士 / 爱码士 / 道元 / 贝小爷（`gateway run --replace`）；爱玛士接入 team server-monitoring MCP，每日 08:30 服务器日报 → 飞书私聊 |
+| hermes-coder | 同 hermes 镜像 | 8643 | 待命容器（`sleep infinity`）；爱码士聊天、Discord 与飞书由 `hermes` 根网关按 coder profile 服务。接入 team server-monitoring MCP，每日 08:30 服务器日报 → 预报系统群 |
+| hermes-daoyuan | 同 hermes 镜像 | 8645 | 待命容器（`sleep infinity`）；道元聊天由 `hermes` 根网关按 daoyuan profile 服务。**仅指定用户可用**（`FEISHU_GROUP_POLICY=allowlist` + `FEISHU_ALLOWED_USERS`；群聊仅 @；留空是 pairing 模式）；接入 paper-queue MCP |
+| hermes-finance | 同 hermes 镜像 | 8644 | 待命容器（`sleep infinity`）；贝小爷聊天由 `hermes` 根网关按 finance profile 服务 |
 | hermes-dashboard | `nousresearch/hermes-agent:latest` | 9119 | Hermes Web 面板（只读） |
 | claude-code | 自建（基于 `ubuntu:24.04`） | 9090 | Claude Code + cc-connect 飞书直连（各 tier 均 `deepseek-flash`，1M 上下文） |
 | openclaw-gateway | `ghcr.io/openclaw/openclaw:2026.9.1`（由 `.env` 的 `OPENCLAW_IMAGE` 钉住） | 18789 | OpenClaw gateway，虾酱 Discord bot（`deepseek-flash` + TTS 语音回复走 xiaomi） |
@@ -82,7 +82,7 @@ myopenclaw 由主栈 16 个 Docker 服务 + zhixun 独立栈（默认 1 个 bot�
 
 - **OpenClaw 知汛 = 团队侧公共水文 bot**（与天一同类，服务器侧见 [server-deploy](server-deploy.md)；背后 zhixun-agent 水文 MCP 是团队服务）。完全隔离的 Compose 栈，独立网络、独立飞书应用凭据、独立模型 API Key。默认直连团队服务器上的**远程水文 MCP**（`Authorization: Bearer`，背后是新版 zhixun-core）；本地 `zhixun-water-mcp` 容器仅 `--with-local-mcp` 调试时启动。不接入主栈的 Hermes、长期记忆或任何其他共享服务。仅开放 MCP 查询工具，写工具默认关闭。
 
-- **Hermes profile 内部隔离**：四个 profile（爱玛士 / 爱码士 / 道元 / finance）是隔离实例 —— 默认 profile 的 home 就是 `~/.hermes`（配置 = 根 `config.yaml`），其余 profile 在 `~/.hermes/profiles/<name>/` 各有独立配置与 token 目录。个人数据类接入（如千问办公 AI听记 MCP）刻意只注册默认 profile。验证某 profile 的真实视图必须 `hermes -p <profile> mcp list`（裸 `hermes mcp list` 读到的是默认 profile 的配置）。详见 [千问办公 AI听记](qwennote-mcp-hermes.md)。
+- **Hermes profile 内部隔离**：四个 profile（爱玛士 / 爱码士 / 道元 / finance）仍是隔离身份 —— 默认 profile 的 home 就是 `~/.hermes`（配置 = 根 `config.yaml`），其余 profile 在 `~/.hermes/profiles/<name>/` 各有独立配置与 token 目录。聊天、飞书和 cron 由 `hermes` 容器里的一个根网关按 profile 服务；`hermes-coder` / `hermes-daoyuan` / `hermes-finance` 只 `sleep infinity`。个人数据类接入（如千问办公 AI听记 MCP）刻意只注册默认 profile。验证某 profile 的真实视图必须在 `hermes` 里跑 `hermes -p <profile> mcp list`（裸 `hermes mcp list` 读到的是默认 profile 的配置）。详见 [Hermes 拓扑](hermes-topology.md) 与 [千问办公 AI听记](qwennote-mcp-hermes.md)。
 
 **简言之：需要你的 key 的 → Hermes / Claude Code；可以给别人用的 → OpenClaw 虾酱；查水文数据的 → OpenClaw 知汛。**
 

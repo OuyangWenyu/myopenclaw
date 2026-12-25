@@ -4,7 +4,7 @@
 # policies. This agent reads the paper queue and dailyinfo and has no Zotero
 # write key. It shares the TDAI gateway with the other profiles as of
 # 2026-11-11, after Feishu access was narrowed to the owner.
-# Kanban dispatch is off; hermes-coder is the only dispatcher.
+# Kanban dispatch is off; the hermes root gateway is the only dispatcher.
 #
 # Since 2026-11-24 it can file issues into our own repos via gh/gc
 # (skill repo-issue-intake). GH_CONFIG_DIR is the authorization: Hermes strips
@@ -17,6 +17,9 @@
 service: hermes-daoyuan
 profile: daoyuan
 feishu_env_prefix: DAOYUAN_FEISHU
+# Gateway lives in the hermes multiplex container. Keep this service up for
+# exec/debug, but do not start s6 or a second gateway.
+command: "sleep infinity"
 port: "${HERMES_DAOYUAN_PORT:-8645}:8642"
 bundles:
   - kanban-off
@@ -27,6 +30,7 @@ mcp:
   - dailyinfo
   - paper-queue
 env:
+  HERMES_SKIP_INIT: "1"
   FEISHU_GROUP_POLICY: "${DAOYUAN_FEISHU_GROUP_POLICY:-allowlist}"
   FEISHU_ALLOWED_USERS: "${DAOYUAN_FEISHU_ALLOWED_USERS:-}"
   GH_CONFIG_DIR: /opt/gh-config

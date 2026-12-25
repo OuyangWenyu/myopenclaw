@@ -46,7 +46,7 @@ MOUNT_DISK = (
 )
 CONTAINER_FORMAT = '{{.ID}} {{.State}} {{.Label "com.docker.compose.service"}} {{.Label "ai.myopenclaw.owner"}}'
 FILTER = "label=com.docker.compose.project="
-GATEWAY = ("up", "-d", "--no-deps", "--no-build", "hermes-daoyuan")
+GATEWAY = ("up", "-d", "--no-deps", "--no-build", "hermes")
 GATEWAY_FILES = ("-f", "docker-compose.yml")
 OVERLAY = ("-f", "docker-compose.mylibrary.yml")
 
@@ -404,7 +404,7 @@ class Integration:
                 raise Error("LEGACY_WRITER_PRESENT")
 
     def expose(self, mode):
-        """Only profile-local links point into the Daoyuan-only container mount."""
+        """Only profile-local links point into the multiplex hermes mount."""
         names = (
             ()
             if mode == "off"

@@ -236,15 +236,25 @@ Uptime Kuma 所有数据存储在 `~/.uptime-kuma/kuma.db`（SQLite）。2026-12
   `sqlite3 .backup` 热备，快照立即 `PRAGMA quick_check` 验收，然后 `docker start`；
   默认保留 **7 天**（约 120MB/天）。Kuma 停机仅数秒。
 - **恢复**：`./scripts/restore.sh uptime-kuma latest`（自动停/起容器）。
-- **写库硬闸**：`./scripts/setup-uptime-kuma.sh` 在停 Kuma 前执行 `PRAGMA quick_check`，
-  坏库直接拒绝写入并打印恢复指引。
-- **每日巡检**：`scripts/collect_agentops.py` 检查 `kuma.db` 的 `quick_check`，
+- **写库硬闸**：`./scripts/setup-uptime-kuma.sh` **先停 Kuma**，再执行
+  `PRAGMA quick_check` 与后续查询/写入（Trap 在退出时拉起）；坏库直接拒绝写入并
+  打印恢复指引。
+- **每日巡检**：`scripts/collect_agentops.py` 在 `uptime-kuma` 容器内执行
+  `quick_check`（**不要从宿主直接打开 live WAL 库**：kuma.db 位于 Docker
+  Desktop 的 virtiofs 挂载上，跨 VM 访问 WAL 的共享内存可能损坏 b-tree；
+  2026-12-23 实测从宿主 `quick_check` 一次后 8 分钟就报 `SQLITE_CORRUPT`）。
   非 `ok` 产出 `Uptime Kuma 数据库完整性异常` 信号，随 morning-triage 进入简报。
+
+⚠️ 根因提示（2026-12-23）：kuma.db 以 WAL 模式存放在 Docker Desktop 的
+virtiofs 宿主 bind mount 上，跨 VM 的 WAL shared-memory 并不可靠（同类问题见
+openclaw#120597）。即使只有 Kuma 一个写者，写压力下也可能损坏页；宿主侧任何
+sqlite3 访问都会放大风险。因此当前纪律是「宿主访问前先停容器、巡检在容器内」；
+长期根治方向是把 `/app/data` 迁到 Docker named volume（VM 内 ext4）。
 
 手动验证：
 
 ```bash
-sqlite3 ~/.uptime-kuma/kuma.db "PRAGMA quick_check;"
+docker exec uptime-kuma sqlite3 -cmd ".timeout 5000" /app/data/kuma.db "PRAGMA quick_check;"
 docker compose exec -T backup-cron env BACKUP_ROOT=/backup UPTIME_KUMA_DATA=/uptime-kuma \
   bash /uptime-kuma-scripts/backup.sh manual-test
 sqlite3 "$HOME/Google Drive/我的云端硬盘/myopenclaw-backups/uptime-kuma/latest/kuma.db" "PRAGMA quick_check;"

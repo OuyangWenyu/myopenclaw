@@ -182,7 +182,13 @@ if [[ -d "${AGENTS_DATA}" ]]; then
   # hermes step is reported as failed even though every real file was copied
   # (2026-11-16 onward: 8 sockets under two scanned agents made the heartbeat red
   # every night). Excluding them keeps both the snapshot and the exit code clean.
+  # 2026-12-21: kanban.db-shm/-wal 在 rsync 途中被 SQLite checkpoint 删除 → exit 24；
+  # 2026-12-23: Chromium scratch 里的 SingletonSocket（无 .sock 后缀）在云盘上
+  # utime 返回 EINVAL → exit 23。两者都是运行期瞬时文件，真实数据都已复制，
+  # 不应让整个 hermes 步骤一直判失败。scratch 目录只是 Chromium 临时目录。
   rsync -a --exclude=".env" --exclude="secrets/" --exclude="*.sock" \
+    --exclude="local/cache/scratch/" \
+    --exclude="kanban.db-shm" --exclude="kanban.db-wal" \
     "${AGENTS_DATA}/" "${agents_dest}/"
   echo "   ✅ 快照完成: ${agents_dest}"
   sync_latest_retry "${agents_dest}" "${agents_latest}"

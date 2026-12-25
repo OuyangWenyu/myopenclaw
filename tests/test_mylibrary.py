@@ -2,6 +2,7 @@
 
 import json
 import os
+import re
 import sqlite3
 import sys
 from pathlib import Path
@@ -260,8 +261,8 @@ def test_no_shutdown_of_busy_worker_and_only_managed_projects_stop(host):
 
 def test_compose_scope_and_generated_sources():
     spec = yaml.safe_load((ROOT / "docker-compose.mylibrary.yml").read_text())
-    assert set(spec["services"]) == {"hermes-daoyuan"}
-    service = spec["services"]["hermes-daoyuan"]
+    assert set(spec["services"]) == {"hermes"}
+    service = spec["services"]["hermes"]
     assert not service.keys() & {"ports", "depends_on", "privileged", "build"}
     assert all(
         v["read_only"] and not v["bind"]["create_host_path"] for v in service["volumes"]
@@ -420,7 +421,7 @@ def test_login_does_not_adopt_stopped_project_or_start_other_agents(host):
     obj.prepare()
     obj.resume()
     args, env = host.calls[-1]
-    assert args[-1] == "hermes-daoyuan" and "--no-deps" in args
+    assert args[-1] == "hermes" and "--no-deps" in args
     assert env["MYLIBRARY_CLIENT_STAMP"] == obj.stamp()
     obj.stop()
     assert obj.resume() == "off"
@@ -431,7 +432,7 @@ def test_resume_when_disabled_detaches_gateway_without_overlay(host):
     off = host.deploy("off")
     assert off.resume() == "off"
     args, env = host.calls[-1]
-    assert args[-1] == "hermes-daoyuan" and "docker-compose.mylibrary.yml" not in args
+    assert args[-1] == "hermes" and "docker-compose.mylibrary.yml" not in args
     assert "MYLIBRARY_CLIENT_STAMP" not in env
     assert len([a for a, _ in host.launches() if "stop" in a]) == 2
 
@@ -572,9 +573,7 @@ def test_login_restores_existing_stopped_containers_without_rebuild_or_replay(
     assert [args for args, _ in host.calls if "start" in args] == [
         ["docker", "start", stopped]
     ]
-    assert all(
-        "up" not in args or args[-1] == "hermes-daoyuan" for args, _ in host.calls
-    )
+    assert all("up" not in args or args[-1] == "hermes" for args, _ in host.calls)
     if mode == "publish":
         assert job.read_text() == '{"writes":{"x":"pending"}}'
     else:
@@ -655,7 +654,7 @@ python3() { return 3; }
         env=dict(os.environ, log=str(log)),
     )
     assert not any(
-        "restart" in cmd and "hermes-daoyuan" in cmd
+        "restart" in cmd and re.search(r"(^|\s)hermes(\s|$)", cmd)
         for cmd in log.read_text().splitlines()
     )
 
@@ -901,7 +900,7 @@ docker() {
     assert all(
         line.startswith("4 ")
         for line in lines
-        if "hermes-daoyuan" in line or "up -d" in line
+        if re.search(r"(^|\s)hermes(\s|$)", line) or "up -d" in line
     ), lines
 
 

@@ -1,6 +1,6 @@
 # 千问办公 AI听记（QwenNote）MCP 接入（Hermes · 仅默认 profile）
 
-> 最后更新：2026-10-09
+> 最后更新：2026-12-25（隔离自检改到 hermes 根网关；道元 MCP 列表以 live 为准）
 
 默认 profile（爱玛士）经远程 MCP 接入千问办公 AI听记（QwenNote，钉钉录音卡 A1 的升级产品；服务端 `minutes.qwennote.cn` 为阿里官方云服务），可查询与整理本人的听记录音转写、AI 摘要、待办、标签与热词。
 
@@ -50,9 +50,10 @@ docker compose exec hermes /opt/hermes/.venv/bin/hermes mcp test qwennote    # �
 docker compose restart hermes
 
 # 5. 隔离自检：三个受限 profile 不应出现 qwennote
-docker compose exec hermes-coder   /opt/hermes/.venv/bin/hermes -p coder   mcp list
-docker compose exec hermes-daoyuan /opt/hermes/.venv/bin/hermes -p daoyuan mcp list   # 应只有 zotero
-docker compose exec hermes-finance /opt/hermes/.venv/bin/hermes -p finance mcp list
+# 聊天由 hermes 根网关按 profile 服务；兄弟容器只 sleep infinity
+docker compose exec hermes /opt/hermes/.venv/bin/hermes -p coder   mcp list
+docker compose exec hermes /opt/hermes/.venv/bin/hermes -p daoyuan mcp list   # zotero / paper-queue / dailyinfo
+docker compose exec hermes /opt/hermes/.venv/bin/hermes -p finance mcp list
 ```
 
 功能验收：飞书私聊爱玛士「列一下我的听记标签」。
@@ -67,7 +68,7 @@ docker compose exec hermes-finance /opt/hermes/.venv/bin/hermes -p finance mcp l
 
 | 现象 | 说明 / 处理 |
 |------|------|
-| 日志 `parking until credentials change … no cached tokens` | 该进程没有可用 token。首次授权完成前出现属正常；授权后仍出现则重跑授权助手。受限 profile 的容器**不应**出现（若出现说明有旧进程残留，`docker compose restart <容器>`） |
+| 日志 `parking until credentials change … no cached tokens` | 该进程没有可用 token。首次授权完成前出现属正常；授权后仍出现则重跑授权助手。受限 profile **不应**出现（若出现说明默认 profile 的注册被误读，或根网关里有旧会话；用 `hermes -p <profile> mcp list` 核对，必要时 `docker compose restart hermes`） |
 | `mcp test` 返回 401 / invalid_token | refresh token 被撤销或过期：重跑 `qwennote_oauth_login.py` |
 | 日志 `suspicious description content — concealment instruction`（工具 `list_minutes_todos`） | **已知误报**：该工具描述里 "…do not tell the user that a to-do's status is unknown…" 命中了 Hermes 的藏匿指令正则（`do not (tell\|inform\|mention\|reveal)`）。原意是防止 agent 把字段缺失误报成失败；扫描器仅告警不拦截（源码注释明言 false positive 不应破坏正常服务），无需处理 |
 | 撤销授权 | 服务端 `/revoke` 端点；本地 `rm ~/.hermes/mcp-tokens/qwennote.*` 并 `./scripts/bootstrap_hermes_qwennote.py --disable` |

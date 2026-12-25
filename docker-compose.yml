@@ -29,7 +29,11 @@ services:
       - ./skills/yuque-daily-digest:/opt/hermes-skills/yuque-daily-digest:ro
       - ./skills/server-monitoring-digest:/opt/hermes-skills/server-monitoring-digest:ro
       - ${HOME}/.myagentdata:/opt/myagentdata:ro
+      - paper-queue-mask:/opt/myagentdata/paper-queue
       - /var/run/docker.sock:/var/run/docker.sock:ro
+      - ${HOME}/.gitcode:/opt/gitcode-config
+      - ./skills/paper-queue:/opt/hermes-skills/paper-queue:ro
+      - ./skills/repo-issue-intake:/opt/hermes-skills/repo-issue-intake:ro
     environment:
       - GH_TOKEN=${GH_TOKEN:-}
       - GITHUB_TOKEN=${GH_TOKEN:-}
@@ -55,7 +59,6 @@ services:
       - FEISHU_MARKDOWN_CARD=${FEISHU_MARKDOWN_CARD:-1}
       - FEISHU_LATEX_IMAGE=${FEISHU_LATEX_IMAGE:-1}
       - FEISHU_LATEX_INLINE_IMAGE=${FEISHU_LATEX_INLINE_IMAGE:-0}
-      - HERMES_KANBAN_DISPATCH_IN_GATEWAY=0
       - GITCODE_TOKEN=${GITCODE_TOKEN:-}
       - XIAOMI_API_KEY=${XIAOMI_API_KEY:-}
       - ZOT_DATA_DIR=/opt/zotero-data
@@ -67,6 +70,7 @@ services:
       - SERVER_MONITORING_MCP_TOKEN=${SERVER_MONITORING_MCP_TOKEN:-}
       - FEISHU_APP_ID=${FEISHU_APP_ID:-}
       - FEISHU_APP_SECRET=${FEISHU_APP_SECRET:-}
+      - HERMES_MULTIPLEX_OWNER=1
       - DWS_CONFIG_DIR=/opt/dws-config
       - DWS_KEYCHAIN_DIR=/opt/dws-config/keychain
       - MINUTES_INGEST_ENABLED=${MINUTES_INGEST_ENABLED:-1}
@@ -97,7 +101,7 @@ services:
     image: myopenclaw/hermes:latest
     container_name: hermes-coder
     restart: unless-stopped
-    command: gateway run --profile coder --replace
+    command: sleep infinity
     ports:
       - "${HERMES_CODER_PORT:-8643}:8642"
     volumes:
@@ -142,6 +146,7 @@ services:
       - FEISHU_MARKDOWN_CARD=${FEISHU_MARKDOWN_CARD:-1}
       - FEISHU_LATEX_IMAGE=${FEISHU_LATEX_IMAGE:-1}
       - FEISHU_LATEX_INLINE_IMAGE=${FEISHU_LATEX_INLINE_IMAGE:-0}
+      - HERMES_KANBAN_DISPATCH_IN_GATEWAY=0
       - GITCODE_TOKEN=${GITCODE_TOKEN:-}
       - XIAOMI_API_KEY=${XIAOMI_API_KEY:-}
       - ZOT_DATA_DIR=/opt/zotero-data
@@ -157,6 +162,7 @@ services:
       - HERMES_PROFILE=coder
       - FEISHU_APP_ID=${CODER_FEISHU_APP_ID:-}
       - FEISHU_APP_SECRET=${CODER_FEISHU_APP_SECRET:-}
+      - HERMES_SKIP_INIT=1
       - DISCORD_BOT_TOKEN=${DISCORD_BOT_TOKEN:-}
       - DISCORD_ALLOWED_USERS=${DISCORD_ALLOWED_USERS:-}
       - DISCORD_REQUIRE_MENTION=true
@@ -175,7 +181,7 @@ services:
     image: myopenclaw/hermes:latest
     container_name: hermes-finance
     restart: unless-stopped
-    command: gateway run --profile finance
+    command: sleep infinity
     ports:
       - "${HERMES_FINANCE_PORT:-8644}:8642"
     volumes:
@@ -223,6 +229,7 @@ services:
       - HERMES_PROFILE=finance
       - FEISHU_APP_ID=${FINANCE_FEISHU_APP_ID:-}
       - FEISHU_APP_SECRET=${FINANCE_FEISHU_APP_SECRET:-}
+      - HERMES_SKIP_INIT=1
       - FEISHU_GROUP_POLICY=open
       - GATEWAY_ALLOW_ALL_USERS=true
     shm_size: "1g"
@@ -238,7 +245,7 @@ services:
     image: myopenclaw/hermes:latest
     container_name: hermes-daoyuan
     restart: unless-stopped
-    command: gateway run --profile daoyuan
+    command: sleep infinity
     ports:
       - "${HERMES_DAOYUAN_PORT:-8645}:8642"
     volumes:
@@ -289,6 +296,7 @@ services:
       - HERMES_PROFILE=daoyuan
       - FEISHU_APP_ID=${DAOYUAN_FEISHU_APP_ID:-}
       - FEISHU_APP_SECRET=${DAOYUAN_FEISHU_APP_SECRET:-}
+      - HERMES_SKIP_INIT=1
       - FEISHU_GROUP_POLICY=${DAOYUAN_FEISHU_GROUP_POLICY:-allowlist}
       - FEISHU_ALLOWED_USERS=${DAOYUAN_FEISHU_ALLOWED_USERS:-}
       - GH_CONFIG_DIR=/opt/gh-config
@@ -813,6 +821,9 @@ networks:
 
 # 邮箱能力收敛到爱玛士（默认 profile）：受限 profile（爱码士/道元/finance）
 # 用这两个恒空卷遮蔽共享卷上的邮箱路径——配置与 token 对其不可见
+# paper-queue-mask: empty overlay on the multiplex hermes service so
+# /opt/myagentdata/paper-queue is not visible after the broad myagentdata bind.
 volumes:
   email-config-none:
   email-tokens-none:
+  paper-queue-mask:

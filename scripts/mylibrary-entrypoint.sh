@@ -1,6 +1,7 @@
 #!/usr/bin/env bash
-# Only hermes-daoyuan uses this wrapper. A macOS bind mount may not have the
-# container user's uid. Keep the export read-only and adapt ownership in RAM.
+# Only the multiplex hermes gateway uses this wrapper. A macOS bind mount may
+# not have the container user's uid. Keep the export read-only and adapt
+# ownership in RAM. Daoyuan chat runs in this container after multiplex.
 set -eu
 umask 077
 
@@ -8,7 +9,11 @@ prepare_library_client() (
     set -eu
     dest=/opt/mylibrary
     source=/run/mylibrary-export
-    [[ "${HERMES_PROFILE:-}" == daoyuan ]]
+    # The root gateway has no HERMES_PROFILE; a leftover per-profile container
+    # may prepare the client only when it is daoyuan.
+    if [[ "${HERMES_MULTIPLEX_OWNER:-0}" != 1 && "${HERMES_PROFILE:-}" != daoyuan ]]; then
+        return 1
+    fi
     [[ "$(stat -f -c %T "$dest")" == tmpfs ]]
     install -d -m 0755 "$dest" "$dest/skills"
     for file in daoyuan_library.py hermes_video_preflight.py; do

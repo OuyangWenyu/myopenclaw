@@ -455,6 +455,190 @@ class TestCreatePath:
         assert "不要重复创建" in err
 
 
+# ── HERMES_HOME ownership gate ───────────────────────────────────────
+# Phase 1 addition: file_issue.py must check HERMES_HOME and refuse if the
+# caller is not the 道元 (daoyuan) profile.  These tests are RED until
+# the gate is added to main() in file_issue.py.
+
+
+@pytest.fixture
+def daoyuan_sandbox(tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
+    """Sandbox fixture with HERMES_HOME set to the daoyuan production path.
+
+    The existing sandbox fixture does NOT set HERMES_HOME; this one does, to
+    test that daoyuan is explicitly allowed and other profiles are refused.
+    """
+    allow = tmp_path / "repos.json"
+    allow.write_text(
+        json.dumps(
+            {
+                "generated_from": "test",
+                "count": 1,
+                "repositories": [
+                    {
+                        "platform": "github",
+                        "owner": "iHeadWater",
+                        "name": "aisecretary",
+                        "repo": "iHeadWater/aisecretary",
+                    },
+                ],
+            }
+        ),
+        encoding="utf-8",
+    )
+    body = tmp_path / "body.md"
+    body.write_text(
+        "## 来源\n- 链接：https://example.com\n\n## 是什么\nx\n",
+        encoding="utf-8",
+    )
+    monkeypatch.setattr(file_issue, "ALLOWLIST_PATH", allow)
+    monkeypatch.setattr(file_issue, "require_tools", lambda platform: None)
+    monkeypatch.setattr(file_issue, "list_issues", lambda *a, **k: [])
+    # Set HERMES_HOME to the production daoyuan path.
+    monkeypatch.setenv("HERMES_HOME", "/opt/data/profiles/daoyuan")
+    return body
+
+
+_REFUSED_HOMES = [
+    ("/opt/data", "default (爱玛士)"),
+    ("/opt/data/profiles/coder", "coder (爱码士)"),
+    ("/opt/data/profiles/finance", "finance (贝小爷)"),
+]
+
+
+class TestHermesHomeGate:
+    """file_issue.py must enforce that only 道元 may call it via HERMES_HOME check.
+
+    These tests are RED until the HERMES_HOME gate is added to main().
+    The check must:
+      1. Read os.environ.get("HERMES_HOME").
+      2. Refuse (exit 1, stderr contains REFUSED + 道元) for every non-daoyuan home.
+      3. Allow the daoyuan production path /opt/data/profiles/daoyuan.
+      4. Skip the check when HERMES_HOME is not set (backward compat for host tests).
+    """
+
+    def test_daoyuan_home_proceeds_to_dry_run(
+        self, daoyuan_sandbox: Path, capsys: pytest.CaptureFixture
+    ) -> None:
+        """HERMES_HOME=/opt/data/profiles/daoyuan must pass through to dry-run."""
+        code = file_issue.main(
+            [
+                "--repo",
+                "iHeadWater/aisecretary",
+                "--title",
+                "接入 STAC API 批量下载遥感影像",
+                "--body-file",
+                str(daoyuan_sandbox),
+                "--dry-run",
+            ]
+        )
+        out = capsys.readouterr().out
+        assert code == 0, f"daoyuan home must proceed; got exit {code}"
+        assert "DRY_RUN=ok" in out
+
+    @pytest.mark.parametrize("hermes_home,description", _REFUSED_HOMES)
+    def test_non_daoyuan_home_exits_1(
+        self,
+        daoyuan_sandbox: Path,
+        monkeypatch: pytest.MonkeyPatch,
+        capsys: pytest.CaptureFixture,
+        hermes_home: str,
+        description: str,
+    ) -> None:
+        """Non-daoyuan HERMES_HOME must cause exit 1 with REFUSED on stderr."""
+        monkeypatch.setenv("HERMES_HOME", hermes_home)
+        code = file_issue.main(
+            [
+                "--repo",
+                "iHeadWater/aisecretary",
+                "--title",
+                "接入 STAC API 批量下载遥感影像",
+                "--body-file",
+                str(daoyuan_sandbox),
+                "--dry-run",
+            ]
+        )
+        err = capsys.readouterr().err
+        assert code == 1, (
+            f"Expected exit 1 for HERMES_HOME={hermes_home!r} ({description}), "
+            f"got {code}"
+        )
+        assert "REFUSED" in err, (
+            f"stderr must contain REFUSED for {description}. got: {err!r}"
+        )
+        assert "道元" in err, (
+            f"stderr must mention 道元 to explain who may use this tool. got: {err!r}"
+        )
+
+    @pytest.mark.parametrize("hermes_home,description", _REFUSED_HOMES)
+    def test_non_daoyuan_home_does_not_reach_allowlist(
+        self,
+        daoyuan_sandbox: Path,
+        monkeypatch: pytest.MonkeyPatch,
+        capsys: pytest.CaptureFixture,
+        hermes_home: str,
+        description: str,
+    ) -> None:
+        """The HERMES_HOME check must run BEFORE allowlist or body validation.
+
+        This prevents side-channel information leaks from guard ordering.
+        We verify by passing an invalid repo name -- if the script reaches
+        the allowlist, it would emit a different error (白名单), not REFUSED.
+
+        Additionally asserts that stderr contains REFUSED and 道元 so callers
+        understand which profile is authorised.
+        """
+        monkeypatch.setenv("HERMES_HOME", hermes_home)
+        code = file_issue.main(
+            [
+                "--repo",
+                "pallets/flask",  # not in allowlist
+                "--title",
+                "test",
+                "--body-file",
+                str(daoyuan_sandbox),
+                "--dry-run",
+            ]
+        )
+        err = capsys.readouterr().err
+        # Must refuse with exit 1 from HERMES_HOME gate, not from allowlist.
+        assert code == 1, (
+            f"Expected exit 1 from HERMES_HOME gate for {description}, got {code}"
+        )
+        assert "REFUSED" in err, (
+            f"stderr must contain REFUSED for {description}. got: {err!r}"
+        )
+        assert "道元" in err, (
+            f"stderr must mention 道元 to explain who may use this tool. got: {err!r}"
+        )
+
+    def test_unset_hermes_home_does_not_break_existing_sandbox(
+        self,
+        sandbox: Path,
+        capsys: pytest.CaptureFixture,
+    ) -> None:
+        """When HERMES_HOME is not set, existing host tests must continue to work.
+
+        This ensures the gate does not break backward compatibility for the
+        existing test suite running on the developer's host machine.
+        """
+        # sandbox fixture does not set HERMES_HOME; ensure main() still works.
+        code = file_issue.main(
+            [
+                "--repo",
+                "iHeadWater/aisecretary",
+                "--title",
+                "接入 STAC API 批量下载遥感影像",
+                "--body-file",
+                str(sandbox),
+                "--dry-run",
+            ]
+        )
+        assert code == 0, (
+            "Unset HERMES_HOME must not break existing tests; got exit {code}"
+        )
+
+
 class TestSkillDocs:
     def test_skill_states_the_third_party_ban(self) -> None:
         text = (SKILL_DIR / "SKILL.md").read_text(encoding="utf-8")

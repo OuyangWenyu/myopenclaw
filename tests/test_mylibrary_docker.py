@@ -97,9 +97,9 @@ def test_daoyuan_overlay_and_separate_confirmation(tmp_path, monkeypatch):
             {
                 "services": {
                     "other": dict(base, command=["sleep", "300"]),
-                    "hermes-daoyuan": dict(
+                    "hermes": dict(
                         base,
-                        environment={"HERMES_PROFILE": "daoyuan"},
+                        environment={"HERMES_MULTIPLEX_OWNER": "1"},
                         volumes=[
                             *base["volumes"],
                             "./wrapper.sh:/opt/hermes/entrypoint-wrapper.sh:ro",
@@ -114,7 +114,7 @@ def test_daoyuan_overlay_and_separate_confirmation(tmp_path, monkeypatch):
         yaml.safe_dump(
             {
                 "services": {
-                    "hermes-daoyuan": {
+                    "hermes": {
                         "entrypoint": [
                             "/bin/bash",
                             "-ec",
@@ -154,7 +154,7 @@ def test_daoyuan_overlay_and_separate_confirmation(tmp_path, monkeypatch):
             "HERMES_SESSION_MESSAGE_ID=" + message,
             "-e",
             "HERMES_SESSION_USER_ID=" + user,
-            "hermes-daoyuan",
+            "hermes",
             "python",
             "-I",
             "-S",
@@ -172,7 +172,7 @@ def test_daoyuan_overlay_and_separate_confirmation(tmp_path, monkeypatch):
         gateway(
             "exec",
             "-T",
-            "hermes-daoyuan",
+            "hermes",
             "sh",
             "-ec",
             "for i in $(seq 1 50); do test ! -f /opt/mylibrary/client.json || exit 0; sleep 0.1; done; exit 1",
@@ -202,7 +202,7 @@ def test_daoyuan_overlay_and_separate_confirmation(tmp_path, monkeypatch):
             "-ec",
             f"test ! -e /opt/mylibrary && test ! -e {skill}",
         )
-        gateway("exec", "-T", "-u", "hermes", "hermes-daoyuan", "test", "-r", skill)
+        gateway("exec", "-T", "-u", "hermes", "hermes", "test", "-r", skill)
         assert dm("list_topics", "start")["total"] == 2
         dm("list_topics", "group", chat="group", error="OWNER_DM_REQUIRED")
         dm("list_topics", "other", user="someone", error="OWNER_DM_REQUIRED")
@@ -230,7 +230,7 @@ def test_daoyuan_overlay_and_separate_confirmation(tmp_path, monkeypatch):
         service("stop", "--timeout", "1", "publisher")
         assert client.restart_original()
         assert client.containers(ml.LIBRARY) == containers
-        gateway("restart", "--timeout", "1", "hermes-daoyuan")
+        gateway("restart", "--timeout", "1", "hermes")
         ready()
         assert dm("get_receipt", "check", {"job": draft["job"]}) == saved
         assert dm("list_topics", "after")["total"] == 3

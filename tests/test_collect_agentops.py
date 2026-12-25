@@ -1192,3 +1192,32 @@ class TestUptimeKumaDbIntegrity:
             items = probe_uptime_kuma_db(db)
 
         assert items and "无法检查" in items[0]["evidence"]
+
+    def test_live_db_is_probed_inside_container(self, tmp_path, monkeypatch):
+        from scripts import collect_agentops as agentops
+
+        db = tmp_path / "kuma.db"
+        db.write_text("x")
+        monkeypatch.setattr(agentops, "UPTIME_KUMA_DB", db)
+        inspect_ok = MagicMock(returncode=0, stdout="true\n", stderr="")
+        probe_ok = MagicMock(returncode=0, stdout="ok\n", stderr="")
+        with patch(
+            "scripts.collect_agentops.subprocess.run",
+            side_effect=[inspect_ok, probe_ok],
+        ) as run:
+            assert agentops.probe_uptime_kuma_db() == []
+
+        cmds = [call.args[0] for call in run.call_args_list]
+        assert cmds[0][:3] == ["docker", "inspect", "-f"]
+        assert cmds[1][:3] == ["docker", "exec", "uptime-kuma"]
+
+    def test_live_db_probe_skips_when_container_not_running(self, tmp_path, monkeypatch):
+        from scripts import collect_agentops as agentops
+
+        db = tmp_path / "kuma.db"
+        db.write_text("x")
+        monkeypatch.setattr(agentops, "UPTIME_KUMA_DB", db)
+        stopped = MagicMock(returncode=0, stdout="false\n", stderr="")
+        with patch("scripts.collect_agentops.subprocess.run", return_value=stopped) as run:
+            assert agentops.probe_uptime_kuma_db() == []
+        assert run.call_count == 1
