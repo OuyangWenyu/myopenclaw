@@ -1434,6 +1434,27 @@ else
   fi
 fi
 
+# ── 外部 MCP 热附着（可选；宿主机私有信任层为空时 no-op，见 docs/external-mcp.md）──
+_external_mcp_store="${MYOPENCLAW_EXTERNAL_MCP_STORE:-${XDG_CONFIG_HOME:-${HOME}/.config}/myopenclaw/external-mcp}"
+_external_mcp_store="${_external_mcp_store/#\~/${HOME}}"
+if compgen -G "${_external_mcp_store}/pairs/*.json" >/dev/null 2>&1; then
+  _external_mcp_ready=false
+  for _ in $(seq 1 15); do
+    if docker compose ps hermes 2>/dev/null | grep -q 'Up'; then
+      _external_mcp_ready=true
+      break
+    fi
+    sleep 2
+  done
+  if [[ "${_external_mcp_ready}" != "true" ]]; then
+    echo "   ⚠️  外部 MCP：hermes 未就绪，跳过自动附着（稍后手动: python3 scripts/external_mcp.py apply）"
+  elif python3 "${REPO_ROOT}/scripts/external_mcp.py" apply; then
+    echo "   🔌 外部 MCP 热附着完成"
+  else
+    echo "   ⚠️  外部 MCP 校验失败（见上方 MATCH_*/LOCAL_*）；主栈继续启动，该服务保持未附着"
+  fi
+fi
+
 # ── 幂等初始化 Uptime Kuma 监控项 ──────────────────────────────
 if docker compose ps uptime-kuma 2>/dev/null | grep -q 'Up'; then
   "${REPO_ROOT}/scripts/setup-uptime-kuma.sh" --quiet || true

@@ -51,6 +51,7 @@ class ServiceResult:
     env_changed: bool = False
     connected_now: bool = False
     reloaded: bool | None = None
+    agents_refreshed: bool = False
     warnings: tuple[str, ...] = ()
     skipped: tuple[str, ...] = ()
     dry_run: bool = False
@@ -90,6 +91,7 @@ def _check_activations(
 ) -> None:
     activations = result.get("activations")
     hooks: object = None
+    names = {guard.plugin, guard.plugin.replace("-", "_")}
     if isinstance(activations, Mapping):
         entry = activations.get(guard.plugin)
         if entry is None:
@@ -98,6 +100,26 @@ def _check_activations(
             hooks = entry.get("hooks")
         elif isinstance(entry, list):
             hooks = entry
+    elif isinstance(activations, list):
+        # Hermes reload-plugins answers with a list of activation summaries:
+        # {"name": ..., "activated_now": {"hooks": [...]}, ...}.
+        for item in activations:
+            if not isinstance(item, Mapping):
+                continue
+            item_names = {
+                value
+                for value in (item.get("name"), item.get("key"))
+                if isinstance(value, str)
+            }
+            if not item_names & names:
+                continue
+            now = item.get("activated_now")
+            if isinstance(now, Mapping):
+                hooks = now.get("hooks")
+            elif isinstance(item.get("hooks"), list):
+                hooks = item.get("hooks")
+            if hooks is not None:
+                break
     if not isinstance(hooks, list) or any(hook not in hooks for hook in guard.hooks):
         _add_warning(warnings, "guard_activation_missing")
 
@@ -108,17 +130,22 @@ def _call_reload(
     container: str,
     guard: Any,
     warnings: list[str],
-) -> bool:
+) -> tuple[bool, bool]:
     try:
         result = deps.reload(profile, container)
     except Exception:
         result = None
     if not isinstance(result, Mapping) or result.get("reloaded") is not True:
         _add_warning(warnings, core.LOCAL_RELOAD_UNAVAILABLE)
-        return False
+        return False, False
+    agents_refreshed = result.get("mcp_agents_refreshed") is True
+    if not agents_refreshed:
+        # Old Hermes image (no build-time patch) or the gateway could not
+        # refresh cached agents: callers must still tell users about /reload-mcp.
+        _add_warning(warnings, core.LOCAL_AGENT_REFRESH_UNAVAILABLE)
     if guard is not None:
         _check_activations(result, guard, warnings)
-    return True
+    return True, agents_refreshed
 
 
 def revoke_service(
@@ -299,6 +326,7 @@ def apply_service(
     warnings = []
     config_mode = _config_mode(paths.config)
     reloaded: bool | None = None
+    agents_refreshed = False
     changed_any = config_changed or env_changed or validation.connected_now
     try:
         if env_changed:
@@ -316,16 +344,16 @@ def apply_service(
                     deps, profile, container, tier.required_guard, warnings
                 )
             atomic_write(paths.config, new_config, mode=config_mode)
-            reloaded = _call_reload(
+            reloaded, agents_refreshed = _call_reload(
                 deps, profile, container, tier.required_guard, warnings
             )
         elif config_changed:
             atomic_write(paths.config, new_config, mode=config_mode)
-            reloaded = _call_reload(
+            reloaded, agents_refreshed = _call_reload(
                 deps, profile, container, tier.required_guard, warnings
             )
         elif changed_any:
-            reloaded = _call_reload(
+            reloaded, agents_refreshed = _call_reload(
                 deps, profile, container, tier.required_guard, warnings
             )
     except ExternalMcpError as exc:
@@ -349,6 +377,7 @@ def apply_service(
         env_changed=env_changed,
         connected_now=validation.connected_now,
         reloaded=reloaded,
+        agents_refreshed=agents_refreshed,
         warnings=tuple(warnings),
         skipped=validation.skipped,
     )

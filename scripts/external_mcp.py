@@ -198,17 +198,21 @@ def _run_apply(
         apply_service(pair, store, active, dry_run=bool(args.dry_run))
         for pair in pairs
     ]
+    needs_reload_hint = any(
+        result.status == "applied" and not result.agents_refreshed
+        for result in results
+    )
     if args.json:
         payload: dict[str, object] = {
             "results": [_result_to_dict(result) for result in results]
         }
-        if any(result.status == "applied" for result in results):
+        if needs_reload_hint:
             payload["hint"] = RELOAD_HINT
         print(json.dumps(payload, ensure_ascii=False))
     else:
         for result in results:
             _print_service_result(result)
-        if any(result.status == "applied" for result in results):
+        if needs_reload_hint:
             print(RELOAD_HINT)
     return 1 if any(result.code for result in results) else 0
 

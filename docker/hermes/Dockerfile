@@ -214,6 +214,16 @@ COPY patch-image-limit.py /tmp/
 RUN /opt/hermes/.venv/bin/python3 /tmp/patch-image-limit.py && \
     rm -f /tmp/patch-image-limit.py
 
+# ── MCP 会话工具表刷新补丁（myopenclaw）───────────────────────
+# 控制接口 reload-plugins 只重连 MCP 服务器，已打开会话的 agent 仍持有建会话时
+# 的工具快照，仍需在聊天里发 /reload-mcp。补丁在 reconcile 之后调用与 /reload-mcp
+# 相同的 _mcp_reload_refresh_cached_agents，使控制接口单次调用即可刷新目标 profile
+# 的缓存工具表（回执多出 mcp_agents_refreshed）。锚点失配即构建失败。守卫:
+# tests/test_hermes_mcp_agent_refresh_patch.py
+COPY patch-mcp-agent-refresh.py /tmp/
+RUN /opt/hermes/.venv/bin/python3 /tmp/patch-mcp-agent-refresh.py && \
+    rm -f /tmp/patch-mcp-agent-refresh.py
+
 # Auto-TTS writes its temp audio to /tmp/hermes_voice (gateway/platforms/base.py).
 # The upstream image pins HERMES_WRITE_SAFE_ROOT=/opt/data, so the TTS tool
 # rejects that path as "protected credential or system path" and the gateway

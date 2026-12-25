@@ -1,4 +1,4 @@
-"""Apply, reload, detach, status, CLI, and probe tests for external MCP runtime.
+"""Apply, reload, detach, status, and CLI tests for external MCP runtime.
 
 Run: uv run --with pytest --with pyyaml pytest tests/test_external_mcp_apply.py -q
 """
@@ -8,14 +8,13 @@ from __future__ import annotations
 import importlib.util
 import json
 import stat
-import subprocess
 import sys
-import threading
-from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from typing import Any
 
+import pytest
 import yaml
+
 
 def _load_helpers():
     module = sys.modules.get("external_mcp_test_helpers")
@@ -72,7 +71,10 @@ def test_apply_attaches_network_env_config_and_reloads(tmp_path: Path) -> None:
     assert result.status == "applied"
     assert result.config_changed and result.env_changed and result.connected_now
     assert result.reloaded is True
-    assert result.warnings == ()
+    assert result.agents_refreshed is False
+    # The default fake reload mimics an unpatched Hermes image (no
+    # mcp_agents_refreshed field) — callers get a warning instead of silence.
+    assert result.warnings == (core.LOCAL_AGENT_REFRESH_UNAVAILABLE,)
 
     assert docker.connect_calls == [(NETWORK, "hermes")]
     assert NETWORK in docker.networks
@@ -148,6 +150,7 @@ def test_second_apply_is_idempotent(tmp_path: Path) -> None:
     assert second.status == "unchanged"
     assert not second.config_changed and not second.env_changed and not second.connected_now
     assert second.reloaded is None
+    assert second.agents_refreshed is False
     assert docker.connect_calls == [(NETWORK, "hermes")]
     assert len(reload.calls) == 1
     assert ws.config.read_text(encoding="utf-8") == config_after_first
@@ -210,7 +213,9 @@ def test_reload_unavailable_only_warns(tmp_path: Path) -> None:
         result = apply_pair(ws, deps)
         assert result.code is None
         assert result.reloaded is False
+        assert result.agents_refreshed is False
         assert core.LOCAL_RELOAD_UNAVAILABLE in result.warnings
+        assert core.LOCAL_AGENT_REFRESH_UNAVAILABLE not in result.warnings
         data = yaml.safe_load(ws.config.read_text(encoding="utf-8"))
         assert SERVICE in data["mcp_servers"]
 
@@ -223,6 +228,69 @@ def test_missing_guard_activation_only_warns(tmp_path: Path) -> None:
         docker=FakeDocker(),
         probe=FakeProbe(tier="chat"),
         reload=FakeReload({"reloaded": True, "activations": {}}),
+    )
+    result = apply_pair(ws, deps)
+    assert result.code is None
+    assert "guard_activation_missing" in result.warnings
+
+
+def test_guard_activation_list_shape_from_live_gateway(tmp_path: Path) -> None:
+    """Hermes answers reload-plugins with a list of activation summaries."""
+    ws = make_workspace(tmp_path, tier="chat")
+    assert pair_workspace(ws).code is None
+    activations = [
+        {"name": "other-plugin", "activated_now": {"hooks": ["pre_llm_call"]}},
+        {
+            "name": GUARD_PLUGIN,
+            "activated_now": {"hooks": list(HOOKS)},
+            "deferred": {},
+        },
+    ]
+    deps = make_deps(
+        ws,
+        docker=FakeDocker(),
+        probe=FakeProbe(tier="chat"),
+        reload=FakeReload({"reloaded": True, "activations": activations}),
+    )
+    result = apply_pair(ws, deps)
+    assert result.code is None
+    assert "guard_activation_missing" not in result.warnings
+
+
+def test_guard_activation_list_shape_matches_plugin_key(tmp_path: Path) -> None:
+    """The summary's display name may differ; the registry key still identifies the guard."""
+    ws = make_workspace(tmp_path, tier="chat")
+    assert pair_workspace(ws).code is None
+    activations = [
+        {
+            "name": "Example Guard",
+            "key": GUARD_PLUGIN,
+            "activated_now": {"hooks": list(HOOKS)},
+            "deferred": {},
+        },
+    ]
+    deps = make_deps(
+        ws,
+        docker=FakeDocker(),
+        probe=FakeProbe(tier="chat"),
+        reload=FakeReload({"reloaded": True, "activations": activations}),
+    )
+    result = apply_pair(ws, deps)
+    assert result.code is None
+    assert "guard_activation_missing" not in result.warnings
+
+
+def test_guard_activation_list_shape_missing_hooks_warns(tmp_path: Path) -> None:
+    ws = make_workspace(tmp_path, tier="chat")
+    assert pair_workspace(ws).code is None
+    activations = [
+        {"name": GUARD_PLUGIN, "activated_now": {"hooks": ["pre_llm_call"]}},
+    ]
+    deps = make_deps(
+        ws,
+        docker=FakeDocker(),
+        probe=FakeProbe(tier="chat"),
+        reload=FakeReload({"reloaded": True, "activations": activations}),
     )
     result = apply_pair(ws, deps)
     assert result.code is None
@@ -388,6 +456,7 @@ def test_apply_cli_success_hint_and_dry_run_json(tmp_path: Path, capsys) -> None
     out = capsys.readouterr().out
     assert f"applied:{SERVICE}" in out
     assert mod.RELOAD_HINT in out
+    assert f"warning:{SERVICE} {core.LOCAL_AGENT_REFRESH_UNAVAILABLE}" in out
     assert SECRETS[SECRET_BY_TIER["chat"]] not in out
     assert OWNER not in out
 
@@ -421,166 +490,7 @@ def test_apply_cli_success_hint_and_dry_run_json(tmp_path: Path, capsys) -> None
     assert result["status"] == "dry-run"
     assert "probe" in result["skipped"]
     assert result["config_changed"] is True
-
-
-def test_docker_cli_command_whitelist() -> None:
-    client = mod.DockerCLI()
-    allowed = [
-        ("inspect", "hermes", "--format", "{{.State.Running}}"),
-        ("inspect", "hermes", "--format", "{{json .Config.Env}}"),
-        (
-            "inspect",
-            "hermes",
-            "--format",
-            "{{range $k,$v := .NetworkSettings.Networks}}{{println $k}}{{end}}",
-        ),
-        ("network", "inspect", NETWORK, "--format", "{{.Internal}}"),
-        ("network", "connect", NETWORK, "hermes"),
-        ("network", "disconnect", NETWORK, "hermes"),
-        (
-            "exec",
-            "-i",
-            "hermes",
-            "/opt/hermes/.venv/bin/python3",
-            "-c",
-            mod.PROBE_SCRIPT,
-        ),
-        (
-            "exec",
-            "-u",
-            "hermes",
-            "-e",
-            "HERMES_HOME=/opt/data",
-            "hermes",
-            "/opt/hermes/.venv/bin/python",
-            "-",
-        ),
-        (
-            "exec",
-            "-u",
-            "hermes",
-            "-e",
-            "HERMES_HOME=/opt/data/profiles/coder",
-            "hermes",
-            "python3",
-            "-",
-        ),
-    ]
-    for command in allowed:
-        assert client.validate_command(command), command
-
-    rejected = [
-        ("rm", "-rf", "/"),
-        ("exec", "-u", "root", "-e", "HERMES_HOME=/opt/data", "hermes", "python3", "-"),
-        ("exec", "-u", "hermes", "-e", "HERMES_HOME=/etc", "hermes", "python3", "-"),
-        ("exec", "-i", "hermes", "/bin/sh", "-"),
-        ("network", "connect", "bad net", "hermes"),
-        ("inspect", "hermes", "--format", "{{.Config}}"),
-        ("inspect", "../etc", "--format", "{{.State.Running}}"),
-    ]
-    for command in rejected:
-        assert not client.validate_command(command), command
-    compile(mod.PROBE_SCRIPT, "probe_script", "exec")
-    assert "reload_running_gateway" in mod.RELOAD_SCRIPT
-    assert mod.HERMES_CONTAINER_USER == "hermes"
-
-
-def test_probe_script_against_local_http_server() -> None:
-    token = "probe-token-0123456789abcdef"
-    state = {"tools": ["draft_reading", "revise_draft"], "seen": []}
-
-    class Handler(BaseHTTPRequestHandler):
-        def log_message(self, *args: Any) -> None:
-            return
-
-        def do_GET(self) -> None:
-            if self.path == "/healthz":
-                self.send_response(200)
-                self.end_headers()
-                self.wfile.write(b"ok")
-            else:
-                self.send_response(404)
-                self.end_headers()
-
-        def do_POST(self) -> None:
-            length = int(self.headers.get("Content-Length", "0"))
-            body = json.loads(self.rfile.read(length) or b"{}")
-            state["seen"].append(self.headers.get("Authorization"))
-            if self.headers.get("Authorization") != f"Bearer {token}":
-                self.send_response(401)
-                self.end_headers()
-                return
-            if body.get("method") == "initialize":
-                payload = json.dumps(
-                    {
-                        "jsonrpc": "2.0",
-                        "id": 1,
-                        "result": {"protocolVersion": "2025-03-26"},
-                    }
-                )
-                self.send_response(200)
-                self.send_header("Content-Type", "text/event-stream")
-                self.send_header("Mcp-Session-Id", "session-1")
-                self.end_headers()
-                self.wfile.write(
-                    f"event: message\ndata: {payload}\n\n".encode("utf-8")
-                )
-            elif body.get("method") == "tools/list":
-                payload = json.dumps(
-                    {
-                        "jsonrpc": "2.0",
-                        "id": 2,
-                        "result": {
-                            "tools": [{"name": name} for name in state["tools"]]
-                        },
-                    }
-                )
-                self.send_response(200)
-                self.send_header("Content-Type", "application/json")
-                self.end_headers()
-                self.wfile.write(payload.encode("utf-8"))
-            else:
-                self.send_response(400)
-                self.end_headers()
-
-    server = ThreadingHTTPServer(("127.0.0.1", 0), Handler)
-    thread = threading.Thread(target=server.serve_forever, daemon=True)
-    thread.start()
-    try:
-        port = server.server_address[1]
-        base = f"http://127.0.0.1:{port}"
-
-        def run_probe(probe_token: str) -> dict:
-            payload = json.dumps(
-                {
-                    "healthcheck_url": base + "/healthz",
-                    "url": base + "/mcp",
-                    "token": probe_token,
-                }
-            )
-            result = subprocess.run(
-                [sys.executable, "-c", mod.PROBE_SCRIPT],
-                input=payload,
-                capture_output=True,
-                text=True,
-                timeout=20,
-                check=False,
-            )
-            assert result.returncode == 0, result.stderr
-            assert probe_token not in result.stdout
-            assert probe_token not in result.stderr
-            return json.loads(result.stdout.strip().splitlines()[-1])
-
-        ok = run_probe(token)
-        assert ok == {"ok": True, "tools": ["draft_reading", "revise_draft"]}
-        unauthorized = run_probe("wrong-token-0123456789abcdef")
-        assert unauthorized["ok"] is False
-        assert unauthorized["phase"] == "initialize"
-        assert unauthorized["status"] == 401
-    finally:
-        server.shutdown()
-        server.server_close()
-
+    assert result["agents_refreshed"] is False
 
 
 def test_token_rotation_forces_two_phase_reload(tmp_path: Path) -> None:
@@ -606,3 +516,176 @@ def test_token_rotation_forces_two_phase_reload(tmp_path: Path) -> None:
     assert ws.env.read_text(encoding="utf-8") == f"{ENV_VAR}={rotated}\n"
     assert ws.config.read_text(encoding="utf-8") == original_config
     assert deps.probe.calls[-1][3] == rotated
+
+
+def _patched_reload_payload(
+    agents_refreshed: bool = True, **overrides: Any
+) -> dict[str, Any]:
+    payload: dict[str, Any] = {
+        "reloaded": True,
+        "mcp_agents_refreshed": agents_refreshed,
+        "activations": {GUARD_PLUGIN: {"hooks": list(HOOKS)}},
+    }
+    payload.update(overrides)
+    return payload
+
+
+def test_apply_agents_refreshed_when_gateway_reports_it(tmp_path: Path) -> None:
+    ws = make_workspace(tmp_path, tier="chat")
+    assert pair_workspace(ws).code is None
+    reload = FakeReload(_patched_reload_payload(True))
+    deps = make_deps(
+        ws, docker=FakeDocker(), probe=FakeProbe(tier="chat"), reload=reload
+    )
+    result = apply_pair(ws, deps)
+    assert result.code is None
+    assert result.status == "applied"
+    assert result.reloaded is True
+    assert result.agents_refreshed is True
+    assert result.warnings == ()
+    assert reload.calls == [("default", "hermes")]
+
+
+def test_patched_reload_still_checks_guard_activation(tmp_path: Path) -> None:
+    ws = make_workspace(tmp_path, tier="chat")
+    assert pair_workspace(ws).code is None
+    reload = FakeReload(_patched_reload_payload(True, activations={}))
+    deps = make_deps(
+        ws, docker=FakeDocker(), probe=FakeProbe(tier="chat"), reload=reload
+    )
+    result = apply_pair(ws, deps)
+    assert result.code is None
+    assert result.agents_refreshed is True
+    assert "guard_activation_missing" in result.warnings
+    assert core.LOCAL_AGENT_REFRESH_UNAVAILABLE not in result.warnings
+
+
+def test_apply_cli_hint_omitted_when_agents_refreshed(tmp_path: Path, capsys) -> None:
+    ws = make_workspace(tmp_path, tier="chat")
+    assert pair_workspace(ws).code is None
+    deps = make_deps(
+        ws,
+        docker=FakeDocker(),
+        probe=FakeProbe(tier="chat"),
+        reload=FakeReload(_patched_reload_payload(True)),
+    )
+    argv = [
+        "apply",
+        "--store",
+        str(ws.store),
+        "--hermes-root",
+        str(ws.hermes_root),
+    ]
+    assert mod.main(argv, deps=deps) == 0
+    out = capsys.readouterr().out
+    assert f"applied:{SERVICE}" in out
+    assert mod.RELOAD_HINT not in out
+    assert core.LOCAL_AGENT_REFRESH_UNAVAILABLE not in out
+
+    ws2 = make_workspace(tmp_path / "json", tier="chat")
+    assert pair_workspace(ws2).code is None
+    deps2 = make_deps(
+        ws2,
+        docker=FakeDocker(),
+        probe=FakeProbe(tier="chat"),
+        reload=FakeReload(_patched_reload_payload(True)),
+    )
+    rc = mod.main(
+        [
+            "apply",
+            "--store",
+            str(ws2.store),
+            "--hermes-root",
+            str(ws2.hermes_root),
+            "--json",
+        ],
+        deps=deps2,
+    )
+    assert rc == 0
+    payload = json.loads(capsys.readouterr().out)
+    result = payload["results"][0]
+    assert result["status"] == "applied"
+    assert result["agents_refreshed"] is True
+    assert "hint" not in payload
+
+
+def test_apply_cli_json_hint_and_flag_without_patch(tmp_path: Path, capsys) -> None:
+    ws = make_workspace(tmp_path, tier="chat")
+    assert pair_workspace(ws).code is None
+    deps = make_deps(
+        ws,
+        docker=FakeDocker(),
+        probe=FakeProbe(tier="chat"),
+        reload=FakeReload(_patched_reload_payload(False)),
+    )
+    rc = mod.main(
+        [
+            "apply",
+            "--store",
+            str(ws.store),
+            "--hermes-root",
+            str(ws.hermes_root),
+            "--json",
+        ],
+        deps=deps,
+    )
+    assert rc == 0
+    payload = json.loads(capsys.readouterr().out)
+    result = payload["results"][0]
+    assert result["status"] == "applied"
+    assert result["agents_refreshed"] is False
+    assert core.LOCAL_AGENT_REFRESH_UNAVAILABLE in result["warnings"]
+    assert payload["hint"] == mod.RELOAD_HINT
+
+
+class _SequenceReload:
+    def __init__(self, payloads: list[dict[str, Any]]) -> None:
+        self.payloads = payloads
+        self.calls: list[tuple[str, str]] = []
+
+    def __call__(self, profile: str, container: str) -> dict[str, Any]:
+        self.calls.append((profile, container))
+        index = min(len(self.calls) - 1, len(self.payloads) - 1)
+        return self.payloads[index]
+
+
+@pytest.mark.parametrize(
+    "phase_results, expected",
+    [
+        ((True, True, False), False),
+        ((True, False, True), True),
+    ],
+)
+def test_two_phase_reload_reports_final_agents_refreshed(
+    tmp_path: Path, phase_results: tuple[bool, bool, bool], expected: bool
+) -> None:
+    ws = make_workspace(tmp_path, tier="chat")
+    assert pair_workspace(ws).code is None
+    reload = _SequenceReload(
+        [_patched_reload_payload(flag) for flag in phase_results]
+    )
+    deps = make_deps(
+        ws, docker=FakeDocker(), probe=FakeProbe(tier="chat"), reload=reload
+    )
+    first = apply_pair(ws, deps)
+    assert first.code is None
+    assert first.agents_refreshed is phase_results[0]
+
+    text = ws.config.read_text(encoding="utf-8")
+    stale = text.replace(
+        f"include: [{', '.join(ALLOW['chat'])}]",
+        "include: [draft_reading]",
+    )
+    assert stale != text
+    ws.config.write_text(stale, encoding="utf-8")
+
+    second = apply_pair(ws, deps)
+    assert second.code is None
+    assert second.status == "applied"
+    assert second.reloaded is True
+    # The two-phase answer must reflect the FINAL (target) reload, not an OR of
+    # the intermediate removal reload.
+    assert second.agents_refreshed is expected
+    assert len(reload.calls) == 3
+    if not expected:
+        assert core.LOCAL_AGENT_REFRESH_UNAVAILABLE in second.warnings

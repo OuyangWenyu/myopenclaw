@@ -255,19 +255,22 @@ class DockerCLI:
         ):
             return True
         return (
-            len(parts) == 8
-            and parts[:2] == ("exec", "-u")
-            and parts[2] == self.container_user
-            and parts[3] == "-e"
+            # ``-i`` matters: the reload script arrives on stdin (``python -``)
+            # and without it docker exec closes stdin, so the gateway is never
+            # asked to reload and the empty output reads as unavailable.
+            len(parts) == 9
+            and parts[:3] == ("exec", "-i", "-u")
+            and parts[3] == self.container_user
+            and parts[4] == "-e"
             and bool(
                 re.fullmatch(
                     r"HERMES_HOME=/opt/data(?:/profiles/[A-Za-z0-9][A-Za-z0-9_.-]{0,63})?",
-                    parts[4],
+                    parts[5],
                 )
             )
-            and _valid_id(parts[5])
-            and parts[6] in self.python_candidates
-            and parts[7] == "-"
+            and _valid_id(parts[6])
+            and parts[7] in self.python_candidates
+            and parts[8] == "-"
         )
 
     def _exec(
@@ -409,6 +412,7 @@ class DockerCLI:
         for python in self.python_candidates:
             command = (
                 "exec",
+                "-i",
                 "-u",
                 self.container_user,
                 "-e",

@@ -1,26 +1,26 @@
 # 外部 MCP 热附着（通用）
 
-`scripts/external_mcp.py` 提供合同 `schema_version: "1"` 的通用外部可信 MCP 附着运行时（Phase 1）。独立 Compose 项目自行管理镜像、数据卷、网络和凭据，只需要提供一份**不含原始密钥**的外部服务描述符，再由宿主机私有信任层完成一次显式配对；运行时不修改社区默认配置，也不把任何具体服务名写进仓库。
+`scripts/external_mcp.py` 提供合同 `schema_version: "1"` 的通用外部可信 MCP 附着运行时（Phase 1 + Phase 2）。独立 Compose 项目自行管理镜像、数据卷、网络和凭据，只需要提供一份**不含原始密钥**的外部服务描述符，再由宿主机私有信任层完成一次显式配对；运行时不修改社区默认配置，也不把任何具体服务名写进仓库。
 
 ## 定位与边界
 
-Phase 1 只做**宿主机侧**能力：
+当前已实现：
 
 - 宿主机私有信任层（配对记录 + 描述符副本 + `secret_ref` → 宿主机文件映射）
 - 一次性显式配对 `pair`
 - 启动/重载前的失败即关闭校验（`MATCH_*` 原因码）
 - 热附着 `apply`：`docker network connect`、目标 profile `.env` 托管键、`mcp_servers` 托管块、plugin reload
 - 校验失败自动吊销 `detach` / `unpair`
+- `start.sh` 启动完成后自动 `apply`（空信任层为 no-op；失败不阻塞主栈启动；容器重建后自动补网络）
+- Hermes 构建期补丁让 `reload-plugins` 同时刷新目标 profile 已缓存 agent 的工具表（回执 `mcp_agents_refreshed`），`apply` 后已打开会话在下一轮即可见新工具（需要重建 `hermes` 镜像后生效）
 
-Phase 1 非目标（后续阶段）：
+Phase 3 非目标（尚未实现）：
 
 - 社区自有 Hermes 运行时钩子与按会话门（非 `dm`、话题、会话类型缺失、子代理 → `MATCH_SESSION_DENIED`）
-- 真正的 `[OWNER_OK]` 自检（Phase 1 仅做配置级校验：owner 存在、格式、sha256 与配对记录一致）
-- `start.sh` 启动/重载时自动 `apply`
-- 守卫插件文件自动安装/升级（Phase 1 只校验已安装的插件与钩子）
-- 自动触发 `/reload-mcp` 刷新已缓存会话工具表（Phase 1 输出提示）
+- 真正的 `[OWNER_OK]` 自检（当前仅做配置级校验：owner 存在、格式、sha256 与配对记录一致）
+- 守卫插件文件自动安装/升级（当前只校验已安装的插件与钩子）
 
-没有配对记录时，运行时不触碰 Docker、不修改任何配置；未配对用户的默认栈行为完全不变。
+没有配对记录时，运行时不触碰 Docker、不修改任何配置，`start.sh` 也不会产生任何额外输出；未配对用户的默认栈行为完全不变。
 
 ## 私有信任层
 
@@ -116,7 +116,36 @@ python3 scripts/external_mcp.py unpair --service example-service
 - **`--dry-run`**：静态校验（描述符/漂移/凭据/守卫/owner/工具集静态一致性/命名冲突）照常执行；网络、代理、探针与工具集实际观察标记为 `skipped`；不产生 Docker 变更与文件写入，也不调用 reload。
 - **退出码**：`0` 全部成功；`1` 有服务校验失败；`2` 用法或存储错误。
 
-`apply` 有变更时会提示：如当前有已打开的会话，请在目标 profile 的私聊发 `/reload-mcp` 刷新工具表。
+`apply` 有变更时会提示：如当前有已打开的会话，请在目标 profile 的私聊发 `/reload-mcp` 刷新工具表。若目标网关已打上会话刷新补丁（回执 `mcp_agents_refreshed: true`），提示不再输出、`--json` 也不再带 `hint`。
+
+## 启动自动 apply
+
+`scripts/start.sh` 在 `docker compose up` 与 Hermes 重启完成后、Uptime Kuma 初始化之前执行一段可选的热附着：
+
+- 先按 `MYOPENCLAW_EXTERNAL_MCP_STORE` / `${XDG_CONFIG_HOME:-$HOME/.config}/myopenclaw/external-mcp` 定位信任层；`pairs/*.json` 不存在时整段跳过，**不调用 python/docker、不输出任何内容**。
+- 存在配对记录时，最多等待 30 秒确认 `hermes` 容器处于 `Up`，然后执行 `python3 scripts/external_mcp.py apply`。
+- 返回 `0` 打印完成；返回非零（校验失败或存储错误）只打印 `MATCH_*`/`LOCAL_*` 告警，**不阻塞主栈启动**，该服务保持未附着。
+- `docker network connect` 是运行时状态，容器重建后会丢失；下次 `start.sh` 自动 `apply` 会把它接回并补齐配置。
+- 该段不含任何具体服务名；手工执行与 `start.sh` 走同一份信任层与 `apply` 逻辑。
+
+## 自动刷新会话工具表
+
+Hermes 网关的 `reload-plugins` 控制接口只重新发现插件并增删 MCP 服务器，已打开会话的 agent 仍持有建会话时的工具快照。镜像构建期补丁 `docker/hermes/patch-mcp-agent-refresh.py` 在该控制接口的 reconcile 之后调用与 `/reload-mcp` 相同的 `_mcp_reload_refresh_cached_agents`（多路复用下进入目标 profile 的 `_profile_runtime_scope`），并在回执里新增 `mcp_agents_refreshed` 字段：
+
+- 新镜像：`apply` 触发 reload 后，目标 profile 已打开的会话在下一轮即使用新工具表；`ServiceResult.agents_refreshed` 为真，`--json` 结果条目包含该字段，CLI 不输出 `/reload-mcp` 提示。
+- 旧镜像（未重建，或刷新调用失败）：回执缺少该字段或为 `false`，`apply` 增加本地警告 `LOCAL_AGENT_REFRESH_UNAVAILABLE` 并保留 `/reload-mcp` 提示，行为与 Phase 1 一致。
+- 两段式 reload（移除后重建托管块）以**最后一次** reload 的回执为准。
+- 补丁锚点失配时 `docker compose build hermes` **构建失败**（fail-loud），不会静默出厂未打补丁的镜像。升级上游 base 后需重跑 `tests/test_hermes_mcp_agent_refresh_patch.py` 对齐锚点。
+- 该补丁需重建镜像（`./scripts/start.sh --build`）后才在运行栈生效。
+
+## 迁移已有手工条目
+
+之前手工写进 profile `config.yaml` / `.env` 的外部 MCP 条目，先转为托管状态再由运行时接管：
+
+1. 先执行一次 `pair`，生成配对记录与描述符副本。
+2. 删除 `config.yaml` 中旧的 `mcp_servers.<service_id>` 块，或把它改成带 `managed_by: external-mcp` 的等价结构（缺该标记会让 `apply` 以 `LOCAL_CONFIG_CONFLICT` 拒绝改写，且不会自动覆盖）。
+3. 删除 `.env` 中旧的自定义令牌键；由 `apply` 写入托管键 `MYOPENCLAW_EXTERNAL_<SERVICE_SLUG>_TOKEN`。
+4. 执行 `apply`，再执行一次应返回 `unchanged`；之后 `start.sh` 会自动维持该服务。
 
 ## 校验顺序与原因码
 
@@ -143,7 +172,7 @@ python3 scripts/external_mcp.py unpair --service example-service
 | `MATCH_OWNER_UNBOUND` | owner 未绑定、格式非法或哈希不一致；`detail.guard_reason` 为 `OWNER_UNSET` / `OWNER_INVALID` / `OWNER_MISMATCH` |
 | `MATCH_TOOLSET_MISMATCH` | `tools/list` 与 `server_discovered_tools` 不一致、出现重复项、存在额外的非禁止工具，或 `initialize`/`tools/list` 返回非 401/403 的失败状态 |
 | `MATCH_FORBIDDEN_TOOL_EXPOSED` | 生效白名单包含 `forbidden_in_allowlist` 中的工具 |
-| `MATCH_SESSION_DENIED` | 保留给 Phase 2 的主机通用按会话门 |
+| `MATCH_SESSION_DENIED` | 保留给后续阶段（Phase 3）的主机通用按会话门 |
 
 本地错误码（非合同匹配原因码）：
 
@@ -153,6 +182,7 @@ python3 scripts/external_mcp.py unpair --service example-service
 | `LOCAL_CONFIG_CONFLICT` | 同名 `mcp_servers` 条目已存在但无 `managed_by: external-mcp` 标记，或目标配置无法被外科式安全改写；不会改动非托管条目 |
 | `LOCAL_WRITE_FAILED` | 写入目标配置或环境文件失败 |
 | `LOCAL_RELOAD_UNAVAILABLE` | reload 接口不可用或返回未重载；仅告警，不回滚已通过校验的配置 |
+| `LOCAL_AGENT_REFRESH_UNAVAILABLE` | reload 回执缺少 `mcp_agents_refreshed`（旧镜像/无补丁）或为 `false`；仅告警，保留 `/reload-mcp` 提示 |
 
 ## 热附着行为
 
@@ -165,16 +195,16 @@ python3 scripts/external_mcp.py unpair --service example-service
 
 幂等性：条目、环境键与网络状态都与目标一致时不写文件、不重连网络、不调用 reload。
 
-已有托管条目且任一项发生变化（配置块内容变化、托管环境键/令牌轮换，或网络重新接入）时采用两段式 reload：先写「移除」版本并 reload，再写目标版本并 reload，促使网关重新建立 MCP 连接（避免条目名不变但令牌已换时旧连接继续复用旧令牌）；不需要重建容器。若 reload 接口不可用，仅输出 `LOCAL_RELOAD_UNAVAILABLE` 警告。
+已有托管条目且任一项发生变化（配置块内容变化、托管环境键/令牌轮换，或网络重新接入）时采用两段式 reload：先写「移除」版本并 reload，再写目标版本并 reload，促使网关重新建立 MCP 连接（避免条目名不变但令牌已换时旧连接继续复用旧令牌）；不需要重建容器。若 reload 接口不可用，仅输出 `LOCAL_RELOAD_UNAVAILABLE` 警告；若回执没有 `mcp_agents_refreshed: true`，另加 `LOCAL_AGENT_REFRESH_UNAVAILABLE` 警告并保留 `/reload-mcp` 提示。
 
 ## 运行边界与安全注意
 
-- **网络接入是运行时状态**：`docker network connect` 不持久化；容器重建后会掉网，需要重新执行 `apply`（Phase 2 将由 `start.sh` 自动补）。
-- **MCP 配置刷新**：本工具只重载插件；已打开的会话工具表需在目标 profile 私聊发送 `/reload-mcp` 刷新。
+- **网络接入是运行时状态**：`docker network connect` 不持久化；容器重建后会掉网，`start.sh` 末尾的自动 `apply` 会补回（信任层为空时整段跳过）。
+- **MCP 配置刷新**：`apply` 重载插件并（新镜像）刷新已缓存 agent 的工具表；未打补丁的旧镜像仍会告警 `LOCAL_AGENT_REFRESH_UNAVAILABLE`，需在目标 profile 私聊发送 `/reload-mcp` 刷新。
 - **仅目标 profile/容器**：一个服务只附着到配对时批准的那一个 profile 与容器；兄弟 profile 与容器不受影响。重新 `pair` 覆盖配对记录不会自动撤销旧目标 profile/容器上已写入的托管配置；改变 tier、目标 profile 或目标容器前，先对旧配对执行 `detach`。
 - **`dashboard.secret_ref` 永不注入**任何 agent 容器、环境或 MCP 头。
 - **文件权限**：信任层目录 `0700`、记录与描述符副本 `0600`、目标 `.env` `0600`；`config.yaml` 保持原有权限；目标配置文件不存在或无法解析时拒绝改写（`LOCAL_CONFIG_CONFLICT`）。
 - **令牌与身份**：令牌只作为 stdin JSON 传给容器内探针脚本（不进 `docker exec` 参数、不进日志），owner 只保存 `sha256`；CLI 输出、状态与错误详情均不含令牌或 owner 原文。
 - **验证探针**：`DockerCLI.probe` 通过 `docker exec -i <container> <python> -c <内置探针>` 运行探针（healthcheck GET → `initialize` → `tools/list`，兼容 JSON 与 SSE `data:` 行），探针参数（含令牌）只经 stdin 传入；依次尝试 `/opt/hermes/.venv/bin/python3`、`/opt/hermes/.venv/bin/python`、`python3`。
 - **离线/无 PyYAML**：运行时模块导入不依赖 PyYAML；读取 `config.yaml` / `plugin.yaml` 使用纯文本路径读取，写 `config.yaml` 使用外科式文本改写。只有 YAML 描述符解析需要可选的 PyYAML；建议使用 JSON 描述符。
-- **测试与冒烟**：`tests/test_external_mcp_schema.py`、`tests/test_external_mcp_checks.py`、`tests/test_external_mcp_render.py`、`tests/test_external_mcp_validate.py` 与 `tests/test_external_mcp_apply.py` 使用虚构服务名 `example-service`，覆盖 schema、指纹、凭据、代理、守卫、owner、工具集、幂等、令牌轮换与两段式 reload、失败吊销与 CLI。
+- **测试与冒烟**：`tests/test_external_mcp_schema.py`、`tests/test_external_mcp_checks.py`、`tests/test_external_mcp_render.py`、`tests/test_external_mcp_validate.py`、`tests/test_external_mcp_apply.py`、`tests/test_external_mcp_docker.py`、`tests/test_external_mcp_start_wiring.py` 与 `tests/test_hermes_mcp_agent_refresh_patch.py` 使用虚构服务名 `example-service`，覆盖 schema、指纹、凭据、代理、守卫、owner、工具集、幂等、令牌轮换与两段式 reload、失败吊销、CLI、Docker 适配器白名单、start.sh 自动 apply 与构建期刷新补丁。
