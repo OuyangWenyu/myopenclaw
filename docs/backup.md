@@ -49,7 +49,7 @@ backup-all-docker.sh
 | Claude Code | `settings.json`、`projects/`、`skills/`、`plans/`、`tasks/`、cc-connect `config.toml` |
 | OpenClaw | `openclaw.json`、`agents/`（会话库热备）、`flows/`、`extensions/`、`memory/main.sqlite` + `memory-tdai/memories.sqlite`（热备份；2.0 迁移后本机已不存在） |
 | TDAI Memory | `memories.sqlite`（sqlite3 热备）、`scene_blocks/`、`persona.md`、`checkpoint.json` |
-| Data | `~/.myagentdata/` 整目录 rsync（论文清单 `paper-queue/queue.sqlite` 与 `-wal`/`-shm` 除外 —— 它单独用 `sqlite3 .backup` 热备；语雀 `yuque-mcp/change_data/` 的正文快照随 rsync 上云、`change_summary.db` 同样走热备） |
+| Data | `~/.myagentdata/` 整目录 rsync（论文清单 `paper-queue/queue.sqlite` 与 `-wal`/`-shm` 除外 —— 它单独用 `sqlite3 .backup` 热备；语雀 `yuque-mcp/change_data/` 的正文快照随 rsync 上云、`change_summary.db` 同样走热备；myhealth 的 `~/.myagentdata/myhealth/private/ledger.sqlite` 与 `data/inbox.sqlite` 同样走热备） |
 | Uptime Kuma | `~/.uptime-kuma/kuma.db`（备份时短暂 `docker stop uptime-kuma` → `sqlite3 .backup` → `docker start`；跨容器并发读 WAL 会得到坏快照；快照 `PRAGMA quick_check` 验收；默认保留 7 天，约 120MB/天）。2026-11-08 / 2026-12-02 两次 `SQLITE_NOTADB` 后收编 |
 
 > **活库热备**（2026-09-21 事故 + 全量审计固化）：被备份的活 SQLite 原则上都走
@@ -59,7 +59,9 @@ backup-all-docker.sh
 >   `tdai-memory/memories.sqlite`（尚未出现，先收编）、`repo-scanner/repos.sqlite`；
 >   `HOT_DBS_RO`（回滚模式，`-readonly` 即可）：`aisecretary/transactions.sqlite`、
 >   `dailyinfo/freshrss/data/users/*/db.sqlite`、`yuque-mcp/change_data/change_summary.db`
->   （2026-10-09 语雀 MCP 本机化收编；正文快照 `snapshots/` 与 `backup/` 随 rsync 上云）
+>   （2026-10-09 语雀 MCP 本机化收编；正文快照 `snapshots/` 与 `backup/` 随 rsync 上云）、
+>   `myhealth/private/ledger.sqlite`、`myhealth/data/inbox.sqlite`（myhealth 的 compose
+>   把数据目录绑定到 `~/.myagentdata/myhealth/{private,data}`）
 > - `hermes`：`cron/executions.db`（WAL ⇒ `~/.hermes/cron` 一条窄 rw 挂载）、
 >   `cron/notepad.db`（`-readonly`）
 > - `openclaw`：`agents/*/agent/openclaw-agent.sqlite`（146MB 级）、`memory/main.sqlite`
