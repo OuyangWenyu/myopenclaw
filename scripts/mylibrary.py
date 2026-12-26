@@ -19,7 +19,7 @@ from contextlib import closing, contextmanager, nullcontext
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
-REVISION = "a2b480675f353cd77d06cdf6765e3d8fe012ffbc"
+REVISION = "7d6ba18c9d56008e3d8a27edb1e28728350dc315"
 MODELS = ("DASHSCOPE_API_KEY", "DEEPSEEK_API_KEY")
 OWNER = "DAOYUAN_FEISHU_ALLOWED_USERS"
 CONFIG_NAMES = ("MYLIBRARY_MODE", "MYLIBRARY_DIR", OWNER, *MODELS)

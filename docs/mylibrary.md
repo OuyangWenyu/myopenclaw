@@ -15,13 +15,12 @@
 
 ## 先用样例验证
 
-需要 Python 3.12 或更高版本、OpenSSL、Docker Desktop 和 Compose v2.24 以上。使用本地 Docker socket 和默认构建器。保留原来用于 Hermes 镜像的源码，另备一个干净目录。当前配套版本来自 [MyLibrary #115](https://github.com/iHeadWater/mylibrary/pull/115)，启动时核对完整提交号和工作区，不自动拉取分支。
+需要 Python 3.12 或更高版本、OpenSSL、Docker Desktop 和 Compose v2.24 以上。使用本地 Docker socket 和默认构建器。保留原来用于 Hermes 镜像的源码，另备一个干净目录。当前配套版本来自 [MyLibrary #118](https://github.com/iHeadWater/mylibrary/pull/118) 合入后的 `main`（含 [#119](https://github.com/iHeadWater/mylibrary/pull/119)），启动时核对完整提交号和工作区，不自动拉取分支。
 
 ```sh
 git clone https://github.com/iHeadWater/mylibrary.git "$HOME/code/mylibrary-p4"
 cd "$HOME/code/mylibrary-p4"
-git fetch origin refs/pull/115/head
-git switch --detach a2b480675f353cd77d06cdf6765e3d8fe012ffbc
+git switch --detach 7d6ba18c9d56008e3d8a27edb1e28728350dc315
 python3 -m scripts.library_service smoke --publish --worker
 ```
 
@@ -34,7 +33,7 @@ MYLIBRARY_TEST_DIR="$HOME/code/mylibrary-p4" uv run pytest -q tests/test_mylibra
 ## 首次绑定和只读验收
 
 1. 在宿主准备私有 JSON，示例中的标识需替换。`owner` 是道元应用下本人的飞书 open_id。`marker` 是目标库中唯一的 **.obsidian 子目录**的 Drive ID。核对目标库已有 PC 生成的主题索引。不要经聊天传递配置。
-2. 在固定版本的 MyLibrary 根目录执行 `python3 -m scripts.library_service init-drive --binding /private/binding.json`。已有服务目录时先核对绑定，初始化不会覆盖。此前使用过 P1 客户端时参阅[原版升级说明](https://github.com/iHeadWater/mylibrary/blob/a2b480675f353cd77d06cdf6765e3d8fe012ffbc/docs/user-guide/library-archive.md)。独立运行或已停止的同名 Compose 项目不会被自动接管。
+2. 在固定版本的 MyLibrary 根目录执行 `python3 -m scripts.library_service init-drive --binding /private/binding.json`。已有服务目录时先核对绑定，初始化不会覆盖。此前使用过 P1 客户端时参阅[原版升级说明](https://github.com/iHeadWater/mylibrary/blob/7d6ba18c9d56008e3d8a27edb1e28728350dc315/docs/user-guide/library-archive.md)。独立运行或已停止的同名 Compose 项目不会被自动接管。
 3. 将单独授权的只读配置保存为 `~/.local/share/mylibrary-read/rclone.conf`，权限 0600。只含一个 `[gdrive]`，使用 `type = drive` 和 `scope = drive.readonly`。服务按次指定 My Drive 根，保留 Zotero 的配置及 `root_folder_id`。
 
 ```json
@@ -71,7 +70,7 @@ python3 scripts/mylibrary.py status
 4. 如需视频，宿主在 MyOpenClaw 的私有 `.env` 中准备 `DASHSCOPE_API_KEY`、`DEEPSEEK_API_KEY`。设置 `MYLIBRARY_MODE=video` 后重新启动。在新增 MyLibrary 服务中只有 Worker 启动时接收模型密钥。原 Hermes 的模型配置不变。查看 `status` 中 Worker 的 `status`、`video_configured` 和原因。未配置时仍可查库，Worker 启动失败时尝试仅提供查询。配置可见不能证明付费接口已开通。
 5. 真实测试时先查重。本人授权计算后，检查时间点、图注、逐字稿和图文草稿，再单独确认归档。飞书原片须先确认备份和校验。视频平台不可用时报告错误，禁止让道元另行下载、抽帧或转码。
 
-同机 Worker 仍消耗 Mac 资源。宿主预留至少 12 GiB 可用空间。Worker 上限为 2 个 CPU 核、4 GiB 内存，APFS 任务盘最大 8 GiB。镜像和日志另占空间。详见[任务盘和恢复说明](https://github.com/iHeadWater/mylibrary/blob/a2b480675f353cd77d06cdf6765e3d8fe012ffbc/scripts/daoyuan_mini.md)。
+同机 Worker 仍消耗 Mac 资源。宿主预留至少 12 GiB 可用空间。Worker 上限为 2 个 CPU 核、4 GiB 内存，APFS 任务盘最大 8 GiB。镜像和日志另占空间。详见[任务盘和恢复说明](https://github.com/iHeadWater/mylibrary/blob/7d6ba18c9d56008e3d8a27edb1e28728350dc315/scripts/daoyuan_mini.md)。
 
 ## 备份与恢复
 
