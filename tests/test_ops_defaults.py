@@ -262,7 +262,9 @@ class TestBackupHotDbs:
                "repo-scanner/repos.sqlite", "tdai-memory/memories.sqlite")
     ROLLBACK_DBS = ("aisecretary/transactions.sqlite",
                     "dailyinfo/freshrss/data/users/*/db.sqlite",
-                    "yuque-mcp/change_data/change_summary.db")
+                    "yuque-mcp/change_data/change_summary.db",
+                    "myhealth/private/ledger.sqlite",
+                    "myhealth/data/inbox.sqlite")
 
     @staticmethod
     def _script() -> str:

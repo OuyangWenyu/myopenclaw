@@ -69,6 +69,8 @@ HOT_DBS_RO=(
                                                 #  （快照正文随 rsync 照常上云）
   "server-health-notifier/state.sqlite"          # 回滚模式 —— 健康事件通知游标/outbox
   "issue-notifier/state.sqlite"                 # 回滚模式 —— 飞书投递游标/去重/重试
+  "myhealth/private/ledger.sqlite"              # 回滚模式 —— myhealth 正式账本
+  "myhealth/data/inbox.sqlite"                  # 回滚模式 —— myhealth 草稿收件箱
 )
 HOT_DBS=("${HOT_DBS_RW[@]}" "${HOT_DBS_RO[@]}")
 
