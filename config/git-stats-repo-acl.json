@@ -1,0 +1,18 @@
+{
+  "version": 1,
+  "private_grants": {
+    "zhangyimeng": ["*"],
+    "qupengfei": ["*"],
+    "zhuxinkai": ["*"],
+    "zhaiziyu": ["*"],
+    "zhaoyubo": ["*"],
+    "houruoyu": ["*"],
+    "iHeadwater-bot": ["*"],
+    "openclaw-zhixun": ["*"],
+    "server-health-notifier": ["*"],
+    "legacy-shared": ["*"],
+    "songjiaxin": ["*"],
+    "zhuanglaihong": ["*"],
+    "ouyangwenyu": ["*"]
+  }
+}

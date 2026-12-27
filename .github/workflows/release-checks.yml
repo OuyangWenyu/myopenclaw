@@ -64,7 +64,7 @@ jobs:
         env:
           # 让容器内热备用例用上面这个镜像；不设则回退默认名，缺失即 skip
           BACKUP_CRON_IMAGE: myopenclaw-backup-cron:ci
-        run: uv run --with pytest --with pyyaml --with pylatexenc pytest tests/ -q
+        run: uv run --with pytest --with pyyaml --with pylatexenc --with httpx --with starlette --with uvicorn pytest tests/ -q
 
       - name: Build docs strictly
         run: uv run mkdocs build --strict

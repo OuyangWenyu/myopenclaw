@@ -178,4 +178,4 @@ DailyInfo 当前对文件所有者、权限和用户名唯一性有额外检查�
 
 本方案适用于当前团队规模与独立服务部署。服务扩展到多主机、授权规则复杂或要求统一实时撤销时，再评估独立认证服务或认证网关。届时仍需处理服务端绕过入口、身份传递、可用性和缓存失效问题。
 
-相关资料：[扫码新增 Hermes](hermes-bind.md)、[服务器侧部署边界](server-deploy.md)、[服务器监控 MCP](server-monitoring-mcp.md)、[Docker 绑定挂载说明](https://docs.docker.com/engine/storage/bind-mounts/)。
+相关资料：[扫码新增 Hermes](hermes-bind.md)、[服务器侧部署边界](server-deploy.md)、[服务器监控 MCP](server-monitoring-mcp.md)、[git-contribution-stats MCP 仓库级 ACL](git-stats-mcp-acl.md)、[Docker 绑定挂载说明](https://docs.docker.com/engine/storage/bind-mounts/)。

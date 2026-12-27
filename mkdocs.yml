@@ -79,6 +79,7 @@ nav:
   - 团队能力（服务器侧）:
       - 部署到服务器时要看什么: server-deploy.md
       - MCP 凭据统一管理方案（待实施）: mcp-credential-management-plan.md
+      - git-stats MCP 仓库级 ACL（阶段1/2）: git-stats-mcp-acl.md
       - 网页注册与服务自动开通（待实施）: user-registration-service-provisioning-plan.md
       - 助手创建与服务选择（待实施）: assistant-service-selection-plan.md
       - 用户系统与 myopenclaw 分工（待实施）: user-system-repository-boundaries.md
