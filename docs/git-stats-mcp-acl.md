@@ -71,3 +71,19 @@
   - 未授权 label 例 `lizilin` → `list_repos` **63** 条（全 public）；用私有仓库 `gitcode/dlut-water/IdP` 过滤 `query_commits` → **0** 条。
 - ACL 文件 13 个 label 与授权名单一致；容器 env / 镜像已确认。
 - 本地测试：**344 passed / 1 failed**（唯一失败为 Windows 上 `os.fsync` 的旧环境问题；Windows 不支持 `test_env_loading.py` 的 `os.geteuid`，跳过）。
+
+---
+
+## 阶段 2（A）：myopenclaw MCP 网关（2026-12-27 上线）
+
+- 入口不变：`https://jupyterhub.waterism.com:8767/mcp` 和 `http://10.48.0.81:8767/mcp` 都仍用「URL + 每用户 key」：
+  - 客户端发 `Authorization: Bearer <per-user key>` → **myopenclaw 网关**（81 的 `git-stats-gateway.service`，`/home/zhangyimeng/gitstats-gateway`，监听 `10.48.0.81:8767`）
+  - 网关：`key → label`（读同一份 `auth_keys.json`，54 把 key 全认）→ label 的策略（`config/git-stats-repo-acl.json` 的部署副本 `/home/zhangyimeng/gitstats-gateway/policy.json`）→ scope
+  - 网关去掉客户端自带的 `X-MyOpenClaw-*`，用 **service token** + `X-MyOpenClaw-Scope`（base64url JSON：`{"v":1,"include_public":true,"private_grants":["*"]}`）+ `X-MyOpenClaw-Label`（仅审计）调 git-stats。
+  - git-stats（stage2 commit `c42461f`，镜像 `local/mcp-git:stage2-c42461f`，容器名 `git-contribution-stats-mcp`，healthy）**只监听 127.0.0.1:18767**，只认 service token；缺/坏 scope → 403；per-user key 直连 → 401。
+- **service token**：`/var/lib/docker/volumes/git-contribution-stats-config/_data/git_stats_service_token`（host）↔ `/run/secrets/git_stats_service_token`（容器，600）。只在网关 ↔ git-stats 之间用，**不发给用户**。
+- **回滚**：stage1 容器已停并改名 `git-contribution-stats-mcp-stage1-rollback-20261227`（镜像 `stage1-fe3d39f`）；stage0 回滚容器也在；stage1 的 `/data/repo_acl.json` 保留作回滚。
+- **验收（2026-12-27，切换后）**：两条 URL 都测过——`zhuxinkai`（授权）→ `list_repos` **110**（63 public + 47 private）；`lizilin`（未授权）→ **63**；无 key → 401；客户端伪造 `X-MyOpenClaw-Scope`（`["*"]`）+ 未授权 key → 仍 63（网关剥离）；直连 18767 用 per-user key → 401；5 个工具正常（daily/commits/authors 等）。
+- **更新 policy**：改 `config/git-stats-repo-acl.json` 并同步到 81 的 `/home/zhangyimeng/gitstats-gateway/policy.json`（网关每请求读，无需重启）；或直接改 81 上那份网关 policy。改 8767 的入口/端口前先看本文件。
+- **网关代码**：`services/git-stats-gateway/`（`gateway.py`、`README.md`、`requirements.txt`）；测试 `tests/test_git_stats_gateway.py`（7 例）。
+- 注意：现在 stage1 的 `/data/repo_acl.json` 已不参与网关模式（scope 由网关按 `policy.json` 算出）；`auth_keys.json` 仍由用户系统发布器整份重写，不受影响。
