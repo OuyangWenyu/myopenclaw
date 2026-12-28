@@ -54,7 +54,7 @@ def test_bind_defaults_keep_chat_scopes_and_drop_personal_keys() -> None:
     assert feishu["scopes"] == CHAT_SCOPES
     assert feishu["events"] == ["im.message.receive_v1"]
     assert feishu["user_scopes"] == []
-    assert feishu["callbacks"] == []
+    assert feishu["callbacks"] == ["card.action.trigger"]
 
     env_keys = set(defaults["container"]["env_keys"])
     assert env_keys.isdisjoint(FORBIDDEN_ENV_KEYS)
@@ -140,7 +140,7 @@ def test_register_app_options_are_create_only_and_chat_only() -> None:
     assert options["addons"]["scopes"]["tenant"] == CHAT_SCOPES
     assert options["addons"]["scopes"]["user"] == []
     assert options["addons"]["events"]["items"]["tenant"] == ["im.message.receive_v1"]
-    assert options["addons"]["callbacks"]["items"] == []
+    assert options["addons"]["callbacks"]["items"] == ["card.action.trigger"]
     rendered = completed.stdout + completed.stderr
     for forbidden in ("docx", "drive", "contact", "client_secret"):
         assert forbidden not in rendered
